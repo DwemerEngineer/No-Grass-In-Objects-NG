@@ -105,16 +105,16 @@ namespace RE
 	{
 		ModelDBHandle::U_Entry* loadedEntry = nullptr;
 
-		if (REL::Module::IsSE()) {
-			static REL::Relocation<std::uint32_t (*)(const BSResource::ID*, ModelDBHandle::U_Entry**)> DemandModel{ RELOCATION_ID(15257, 0) };
+		if (!REL::Module::IsAE()) {
+			static REL::Relocation<std::uint32_t (*)(const BSResource::ID*, ModelDBHandle::U_Entry**)> DemandModel{ REL::ID(15257) };
 			DemandModel(&key, &loadedEntry);
 
 			return loadedEntry;
 		}
 
 		// DemandGrassModel is inlined in AE
-		static REL::Relocation<bool (*)(ModelEntryDB*, const BSResource::ID*, ModelDBHandle::U_Entry**, bool)> acquire{ RELOCATION_ID(0, 15430) };
-		static REL::Relocation<std::uint32_t (*)(ModelEntryDB*, std::uint32_t, ModelDBHandle::U_Entry*, ModelDBHandle::U_Entry**, const BSModelDB::DBTraits::ArgsType*)> load{ RELOCATION_ID(0, 15420) };
+		static REL::Relocation<bool (*)(ModelEntryDB*, const BSResource::ID*, ModelDBHandle::U_Entry**, bool)> acquire{ REL::ID(15430) };
+		static REL::Relocation<std::uint32_t (*)(ModelEntryDB*, std::uint32_t, ModelDBHandle::U_Entry*, ModelDBHandle::U_Entry**, const BSModelDB::DBTraits::ArgsType*)> load{ REL::ID(15420) };
 
 		auto* entryDatabase = ModelEntryDatabase();
 		ModelDBHandle::U_Entry* cacheEntry = nullptr;
