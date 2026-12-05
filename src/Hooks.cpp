@@ -98,30 +98,6 @@ namespace GrassControl
 	{
 		struct WorldWriteLock
 		{
-			static void LockForWrite(RE::BSReadWriteLock* lock)
-			{
-				auto* writerThread = reinterpret_cast<volatile long*>(lock);
-				auto* state = writerThread + 1;
-				const auto thread = static_cast<long>(REX::W32::GetCurrentThreadId());
-
-				if (*writerThread == thread) {
-					_InterlockedIncrement(state);
-					return;
-				}
-
-				for (std::uint32_t tries = 0; _InterlockedCompareExchange(state, static_cast<long>(RE::BSReadWriteLock::kLockWrite | 1u), 0);) {
-					if (tries < 10000) {
-						++tries;
-						REX::W32::Sleep(0);
-					} else {
-						REX::W32::Sleep(1);
-					}
-				}
-
-				*writerThread = thread;
-				_mm_mfence();
-			}
-
 			static void thunk(RE::BSReadWriteLock* lock)
 			{
 				PhysicsRaycast::EnterWriteLock(lock, func.get());
@@ -195,6 +171,31 @@ namespace GrassControl
 
 			stl::write_thunk_call<AddCellGrassNow>(RELOCATION_ID(13148, 13288).address() + stl::relocate_runtime(0x905, 0xB29, 0x905, 0x9D9));
 			stl::write_thunk_jump<AddCellGrassTaskRun>(RELOCATION_ID(13138, 13278).address() + 0xF);
+
+			if ((Config::RayCast || Config::GrassCliffs) && !WorldWriteLock::func.address()) {
+				const auto address = RELOCATION_ID(66977, 68234).address();
+				if (REL::make_pattern<"E9">().match(address)) {
+					stl::write_thunk_jump<WorldWriteLock>(address);
+				} else if (REL::make_pattern<"48 89 74 24 18">().match(address)) {
+					struct OriginalWriteLock : CodeGenerator
+					{
+						explicit OriginalWriteLock(std::uintptr_t returnAddress)
+						{
+							mov(ptr[rsp + 0x18], rsi);  // savedRsi = rsi;
+							jmp(ptr[rip]);
+							dq(returnAddress);
+							ready();
+						}
+					};
+
+					auto& trampoline = SKSE::GetTrampoline();
+					OriginalWriteLock original(address + 5);
+					WorldWriteLock::func = reinterpret_cast<std::uintptr_t>(trampoline.allocate(original));
+					trampoline.write_branch<5>(address, WorldWriteLock::thunk);
+				} else {
+					logger::warn("World write lock has an unsupported patch, writer priority is disabled.");
+				}
+			}
 		}
 
 		void Initialize()
@@ -222,17 +223,6 @@ namespace GrassControl
 			}
 
 			InstallGrassPlacementHooks();
-
-			// Patch before engine threads start using the write lock
-			if (Config::RayCast || Config::GrassCliffs) {
-				const auto address = RELOCATION_ID(66977, 68234).address();
-				if (*reinterpret_cast<const std::uint8_t*>(address) == 0xE9) {
-					stl::write_thunk_jump<WorldWriteLock>(address);
-				} else {
-					WorldWriteLock::func = reinterpret_cast<std::uintptr_t>(WorldWriteLock::LockForWrite);
-					SKSE::GetTrampoline().write_branch<5>(address, WorldWriteLock::thunk);
-				}
-			}
 
 			if (Config::SuperDenseGrass) {
 				const auto addr = RELOCATION_ID(15202, 15370).address() + REL::Relocate(0xAE5 - 0x890, 0x258, 0xAE5 - 0x890);
