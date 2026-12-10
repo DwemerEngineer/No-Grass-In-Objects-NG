@@ -209,7 +209,7 @@ namespace GrassControl::Generation
 		if (const auto* files = world->sourceFiles.array) {
 			RE::BSSpinLockGuard lock(RE::TES::GetSingleton()->lock);
 			for (auto* file : *files) {
-				auto* reader = file ? file->Duplicate() : nullptr;
+				auto reader = ReadPlugin(file);
 				if (!reader)
 					stl::report_and_fail(fmt::format("Unable to read exterior cells for {}.", name));
 

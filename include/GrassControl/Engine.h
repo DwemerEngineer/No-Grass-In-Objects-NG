@@ -204,3 +204,30 @@ namespace RE
 		func(nullptr, event);
 	}
 }
+
+namespace GrassControl
+{
+	// Duplicate's per-thread copies stay open, so close after reading
+	inline auto ReadPlugin(RE::TESFile* source)
+	{
+		// Duplicate is not thread-safe
+		static std::mutex duplicateLock;
+
+		constexpr auto close = [](RE::TESFile* file) {
+			if (file->threadSafeParent)
+				file->CloseTES(true);
+		};
+
+		RE::TESFile* reader = nullptr;
+		if (source) {
+			std::scoped_lock lock(duplicateLock);
+			reader = source->Duplicate();
+		}
+
+		// Closed by an earlier read
+		if (reader && reader->threadSafeParent && !reader->file)
+			reader->OpenTES(RE::NiFile::OpenMode::kReadOnly, false);
+
+		return std::unique_ptr<RE::TESFile, decltype(close)>(reader, close);
+	}
+}

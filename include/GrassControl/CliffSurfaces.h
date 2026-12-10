@@ -68,7 +68,7 @@ namespace GrassControl::CliffSurfaces
 				if (!source)
 					continue;
 
-				auto* file = source->Duplicate();
+				auto file = ReadPlugin(source);
 				if (!file || !file->SeekForm(texture) || !file->SeekNextSubrecordType(0x44494445))  // EDID
 					continue;
 

@@ -399,7 +399,7 @@ namespace GrassControl::CollisionGrid::PlacementReader
 
 	static void ReadCellReferences(RE::TESWorldSpace* world, RE::TESFile* source, int x, int y, std::unordered_map<RE::FormID, ReferenceRecord>& records)
 	{
-		auto* reader = source->Duplicate();
+		auto reader = ReadPlugin(source);
 		if (!reader || !reader->SeekCell(world, x, y))
 			return;
 
