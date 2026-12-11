@@ -49,6 +49,7 @@ set(sources
   src/GidFileCache.cpp
   src/PhysicsRaycast.cpp
   src/RaycastHelper.cpp
+  src/SceneGeometry.cpp
   src/Profiler.cpp
   src/Util.cpp
 )
