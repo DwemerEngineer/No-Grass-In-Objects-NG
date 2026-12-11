@@ -178,7 +178,7 @@ namespace GrassControl
 
 			if (Config::ProfilerReport) {
 				if (marketplace)
-					stl::write_thunk_call<ConsoleOpen>(REL::ID(442669).address() + stl::relocate_runtime(0x15D, 0x15D, 0x15D, 0x16B));
+					stl::write_thunk_call<ConsoleOpen>(REL::ID(442669).address() + (stl::is_ae_17() ? 0x16B : 0x15D));
 				else
 					stl::write_thunk_call<ConsoleOpen>(RELOCATION_ID(50155, 51082).address() + REL::Relocate(0x142, 0x15C, 0x14F));
 			}

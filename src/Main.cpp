@@ -139,7 +139,6 @@ namespace GrassControl::Plugin
 		Generation::Update();
 		DistantGrass::Update();
 
-		// Start generation two frames after the main menu opens
 		if ((mainMenuUpdates == 1 || mainMenuUpdates == 2) && ++mainMenuUpdates == 3)
 			Generation::Start();
 	}
@@ -172,9 +171,11 @@ namespace GrassControl::Plugin
 				}
 			};
 
-			auto settings = RE::GameSettingCollection::GetSingleton();
+			auto* settings = RE::GameSettingCollection::GetSingleton();
+			const auto* yesSetting = settings ? settings->GetSetting("sYes") : nullptr;
+			const auto* noSetting = settings ? settings->GetSetting("sNo") : nullptr;
 
-			RE::MessageBoxMenu::Create("Do you want NGIO to display a warning when repeated physics queries fail in a cell? Failed queries use fallback placement, so grass may remain within objects. You can change this preference using Ray-cast-error-message in GrassControl.ini.", callback, 0, 0x19, 10, settings->GetSetting("sYes")->GetString(), settings->GetSetting("sNo")->GetString());
+			RE::MessageBoxMenu::Create("Do you want NGIO to display a warning when repeated physics queries fail in a cell? Failed queries use fallback placement, so grass may remain within objects. You can change this preference using Ray-cast-error-message in GrassControl.ini.", callback, 0, 0x19, 10, yesSetting ? yesSetting->GetString() : "Yes", noSetting ? noSetting->GetString() : "No");
 		}
 	}
 }
@@ -200,7 +201,8 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 
 	logger::info("Game version : {}", a_skse->RuntimeVersion().string());
 
-	if (LoadLibraryW(GrassControl::Util::Files::GamePath(L"Data/SKSE/Plugins/GrassCacheHelperNG.dll").c_str())) {
+	std::error_code helperError;
+	if (std::filesystem::is_regular_file(GrassControl::Util::Files::GamePath(L"Data/SKSE/Plugins/GrassCacheHelperNG.dll"), helperError)) {
 		GrassControl::GidFileCache::cacheHelperInstalled = true;
 		logger::info("Grass Cache Helper NG detected.");
 	}
