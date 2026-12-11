@@ -28,6 +28,7 @@ namespace GrassControl::Util
 					executable.resize(std::min<std::size_t>(executable.size() * 2, 32768));
 				}
 			}();
+
 			return (root / relative).lexically_normal().make_preferred();
 		}
 
@@ -38,6 +39,8 @@ namespace GrassControl::Util
 		bool CreateText(const std::filesystem::path& path, std::string_view text, std::error_code& error);
 
 		bool UpdateText(const std::filesystem::path& path, const std::function<bool(std::string&)>& update, std::error_code& error);
+
+		bool LoadIni(std::string_view contents, CSimpleIniA& ini);
 
 		bool IsMissing(const std::error_code& error);
 

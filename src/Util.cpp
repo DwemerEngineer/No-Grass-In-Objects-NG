@@ -96,6 +96,11 @@ namespace GrassControl::Util
 			return { reinterpret_cast<const char*>(utf8.data()), utf8.size() };
 		}
 
+		bool LoadIni(std::string_view contents, CSimpleIniA& ini)
+		{
+			return contents.find('\0') == std::string_view::npos && ini.LoadData(contents.data(), contents.size()) >= 0;
+		}
+
 		bool IsMissing(const std::error_code& error)
 		{
 			return error == std::errc::no_such_file_or_directory ||
@@ -155,7 +160,7 @@ namespace GrassControl::Util
 			}
 
 			// The first config containing a form takes precedence
-			std::ranges::sort(paths);
+			std::ranges::sort(paths, CaseInsensitivePathLess{});
 			std::set<std::filesystem::path, CaseInsensitivePathLess> seen;
 			std::erase_if(paths, [&](const auto& path) { return !seen.insert(path).second; });
 		}

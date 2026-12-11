@@ -88,13 +88,8 @@ namespace GrassControl::ObjectHandler
 				continue;
 			}
 
-			if (contents.find('\0') != std::string::npos) {
-				logger::error("Object config contains NUL bytes: {}", Util::Files::PathForLog(config));
-				continue;
-			}
-
-			if (const auto rc = ini.LoadData(contents); rc < 0) {
-				logger::error("Failed to parse object config (code: {})", rc);
+			if (!Util::Files::LoadIni(contents, ini)) {
+				logger::error("Failed to parse object config: {}", Util::Files::PathForLog(config));
 				continue;
 			}
 
