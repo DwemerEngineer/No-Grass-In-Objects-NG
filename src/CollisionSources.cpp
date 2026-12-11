@@ -220,10 +220,10 @@ namespace GrassControl::CollisionGrid
 		return surfaces;
 	}
 
-	std::shared_ptr<const Model> ModelCache::LoadModel(const std::string& path) const
+	std::optional<std::shared_ptr<const Model>> ModelCache::LoadModel(const std::string& path) const
 	{
 		if (!PhysicsRaycast::EnsureThreadMemory())
-			return nullptr;
+			return std::nullopt;
 
 		RE::NiPointer<RE::NiNode> root;
 		RE::BSModelDB::DBTraits::ArgsType args{};
@@ -231,7 +231,7 @@ namespace GrassControl::CollisionGrid
 		if (result != RE::BSResource::ErrorCode::kNone || !root) {
 			if (loadFailureCount.fetch_add(1) < 20)
 				logger::warn("Could not load {} for collision preloading (error {})", path, static_cast<int>(result));
-			return nullptr;
+			return std::shared_ptr<const Model>{};
 		}
 
 		auto model = std::make_shared<Model>();
@@ -248,17 +248,14 @@ namespace GrassControl::CollisionGrid
 
 	std::shared_ptr<const Model> ModelCache::Load(std::string_view requestedPath)
 	{
-		std::string path(requestedPath);
-		std::ranges::transform(path, path.begin(), [](unsigned char c) { return c == '/' ? '\\' : static_cast<char>(std::tolower(c)); });
+		std::string path = Util::StringHelpers::NormalizePath(requestedPath);
 
 		std::optional<std::promise<std::shared_ptr<const Model>>> loadPromise;
 		std::shared_future<std::shared_ptr<const Model>> pendingLoad;
 		{
 			std::scoped_lock lock(mutex);
-			if (const auto it = entries.find(path); it != entries.end()) {
-				useOrder.splice(useOrder.end(), useOrder, it->second.order);
-				return it->second.model;
-			}
+			if (auto* cached = entries.Find(path))
+				return *cached;
 			if (const auto it = pendingLoads.find(path); it != pendingLoads.end()) {
 				pendingLoad = it->second;
 			} else {
@@ -270,40 +267,26 @@ namespace GrassControl::CollisionGrid
 		if (pendingLoad.valid())
 			return pendingLoad.get();
 
-		std::shared_ptr<const Model> model;
+		std::optional<std::shared_ptr<const Model>> loaded;
 		try {
-			model = LoadModel(path);
+			loaded = LoadModel(path);
 		} catch (const std::exception& e) {
 			logger::warn("Could not read collision of {}: {}", path, e.what());
 		}
 
+		const auto model = loaded.value_or(nullptr);
 		{
 			std::scoped_lock lock(mutex);
 			pendingLoads.erase(path);
-			useOrder.push_back(path);
-			entries.insert_or_assign(path, Entry{ model, std::prev(useOrder.end()) });
-			TrimUnusedModels();
+			if (loaded) {
+				entries.InsertOrAssign(path, model, Capacity, [](const std::shared_ptr<const Model>& cached) {
+					return !cached || cached.use_count() <= 1;
+				});
+			}
 		}
 
 		loadPromise->set_value(model);
 		return model;
-	}
-
-	void ModelCache::TrimUnusedModels()
-	{
-		// Keep models pinned by cell geometry
-		for (auto oldest = useOrder.begin(); entries.size() > Capacity && oldest != useOrder.end();) {
-			const auto entry = entries.find(*oldest);
-			if (entry != entries.end() && entry->second.model && entry->second.model.use_count() > 1) {
-				++oldest;
-				continue;
-			}
-
-			if (entry != entries.end())
-				entries.erase(entry);
-
-			oldest = useOrder.erase(oldest);
-		}
 	}
 }
 

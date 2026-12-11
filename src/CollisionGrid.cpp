@@ -201,7 +201,7 @@ namespace GrassControl::CollisionGrid
 						continue;
 
 					const Key key{ world, x + dx, y + dy };
-					if (!loadedCells.contains(key) && pendingCells.insert(key).second)
+					if (!loadedCells.Contains(key) && pendingCells.insert(key).second)
 						loadQueue.push_back({ key, {} });
 				}
 			}
@@ -228,8 +228,8 @@ namespace GrassControl::CollisionGrid
 		std::shared_ptr<const CellGeometry> geometry;
 		{
 			std::scoped_lock lock(mutex);
-			if (const auto it = loadedCells.find(key); it != loadedCells.end())
-				geometry = it->second.geometry;
+			if (const auto* entry = loadedCells.Find(key))
+				geometry = *entry;
 		}
 
 		if (geometry)
@@ -260,8 +260,7 @@ namespace GrassControl::CollisionGrid
 		++generation;
 		{
 			std::scoped_lock lock(mutex);
-			loadedCells.clear();
-			loadedOrder.clear();
+			loadedCells.Clear();
 			loadQueue.clear();
 			pendingCells.clear();
 			completedCells.clear();
@@ -270,8 +269,7 @@ namespace GrassControl::CollisionGrid
 
 		{
 			std::scoped_lock lock(placementMutex);
-			placements.clear();
-			placementOrder.clear();
+			placements.Clear();
 		}
 
 		PlacementReader::Clear();
@@ -347,17 +345,7 @@ namespace GrassControl::CollisionGrid
 			}
 
 			pendingCells.erase(*key);
-			if (const auto it = loadedCells.find(*key); it != loadedCells.end())
-				loadedOrder.erase(it->second.order);
-
-			loadedOrder.push_back(*key);
-			loadedCells.insert_or_assign(*key, LoadedCell{ std::move(geometry), std::prev(loadedOrder.end()) });
-
-			while (loadedCells.size() > cellCapacity && !loadedOrder.empty()) {
-				loadedCells.erase(loadedOrder.front());
-				loadedOrder.pop_front();
-			}
-
+			loadedCells.InsertOrAssign(*key, std::move(geometry), cellCapacity);
 			completedCells.push_back(*key);
 		}
 	}
@@ -366,8 +354,8 @@ namespace GrassControl::CollisionGrid
 	{
 		{
 			std::scoped_lock lock(placementMutex);
-			if (const auto it = placements.find(key); it != placements.end())
-				return it->second;
+			if (const auto* cached = placements.Find(key))
+				return *cached;
 		}
 
 		auto cellPlacements = PlacementReader::Read(world, key.x, key.y);
@@ -376,14 +364,7 @@ namespace GrassControl::CollisionGrid
 
 		auto result = std::make_shared<const Placements>(std::move(*cellPlacements));
 		std::scoped_lock lock(placementMutex);
-
-		if (placements.insert_or_assign(key, result).second)
-			placementOrder.push_back(key);
-
-		while (placements.size() > PlacementCapacity && !placementOrder.empty()) {
-			placements.erase(placementOrder.front());
-			placementOrder.pop_front();
-		}
+		placements.InsertOrAssign(key, result, PlacementCapacity);
 
 		return result;
 	}

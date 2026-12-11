@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GrassControl/CliffSurfaces.h"
+#include "GrassControl/Util.h"
 
 namespace GrassControl
 {
@@ -29,19 +30,16 @@ namespace GrassControl
 	public:
 		using Fields = std::unordered_map<std::uint32_t, std::shared_ptr<const GrassDensityField>>;
 		using Snapshot = std::shared_ptr<const Fields>;
-		using Key = std::tuple<std::uint32_t, int, int>;
+		using Key = Util::WorldCellKey;
 		inline static constexpr std::size_t Capacity = 256;
 
 		void Publish(std::uint32_t world, int x, int y, Snapshot fields);
-
 		std::array<Snapshot, 9> Neighborhood(std::uint32_t world, int x, int y);
-
 		void Clear();
 
 	private:
 		std::mutex mutex;
-		std::map<Key, Snapshot> tiles;
-		std::deque<Key> order;
+		Util::EvictingCache<Key, Snapshot, Util::EvictionOrder::Fifo, Key::Hash> tiles;
 	};
 
 	class RaycastHelper;

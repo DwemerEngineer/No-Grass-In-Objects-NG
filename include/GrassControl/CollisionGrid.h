@@ -83,36 +83,13 @@ namespace GrassControl::CollisionGrid
 		inline static constexpr std::size_t PlacementCapacity = 2048;
 		inline static constexpr auto RetryDelay = std::chrono::milliseconds(100);
 
-		struct Key
-		{
-			RE::FormID world;
-			int x;
-			int y;
-
-			bool operator==(const Key&) const = default;
-		};
-
-		struct KeyHash
-		{
-			std::size_t operator()(const Key& key) const noexcept
-			{
-				const auto world = std::uint64_t(key.world) << 32;
-				const auto x = std::uint64_t(std::uint16_t(key.x)) << 16;
-				const auto y = std::uint16_t(key.y);
-				return std::hash<std::uint64_t>()(world | x | y);
-			}
-		};
+		using Key = Util::WorldCellKey;
+		using KeyHash = Util::WorldCellKey::Hash;
 
 		struct Queued
 		{
 			Key key;
 			std::chrono::steady_clock::time_point notBefore;
-		};
-
-		struct LoadedCell
-		{
-			std::shared_ptr<const CellGeometry> geometry;
-			std::list<Key>::iterator order;
 		};
 
 		// Caller holds mutex
@@ -127,8 +104,7 @@ namespace GrassControl::CollisionGrid
 
 		std::deque<Queued> loadQueue;
 		std::unordered_set<Key, KeyHash> pendingCells;
-		std::unordered_map<Key, LoadedCell, KeyHash> loadedCells;
-		std::list<Key> loadedOrder;
+		Util::EvictingCache<Key, std::shared_ptr<const CellGeometry>, Util::EvictionOrder::Lru, KeyHash> loadedCells;
 		std::vector<Key> completedCells;
 
 		std::size_t cellCapacity = 512;
@@ -138,8 +114,7 @@ namespace GrassControl::CollisionGrid
 		int centerY = 0;
 
 		std::mutex placementMutex;
-		std::unordered_map<Key, std::shared_ptr<const Placements>, KeyHash> placements;
-		std::deque<Key> placementOrder;
+		Util::EvictingCache<Key, std::shared_ptr<const Placements>, Util::EvictionOrder::Fifo, KeyHash> placements;
 
 		std::atomic<std::uint64_t> generation{ 0 };
 		std::vector<std::jthread> workers;  // Stop loaders before destroying their state

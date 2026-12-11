@@ -64,18 +64,11 @@ namespace GrassControl::CollisionGrid
 	private:
 		inline static constexpr std::size_t Capacity = 2048;
 
-		struct Entry
-		{
-			std::shared_ptr<const Model> model;
-			std::list<std::string>::iterator order;
-		};
-
-		std::shared_ptr<const Model> LoadModel(const std::string& path) const;
-		void TrimUnusedModels();
+		// Return nullopt to retry later instead of caching the failure
+		std::optional<std::shared_ptr<const Model>> LoadModel(const std::string& path) const;
 
 		std::mutex mutex;
-		std::unordered_map<std::string, Entry> entries;
-		std::list<std::string> useOrder;
+		Util::EvictingCache<std::string, std::shared_ptr<const Model>, Util::EvictionOrder::Lru> entries;
 		std::unordered_map<std::string, std::shared_future<std::shared_ptr<const Model>>> pendingLoads;
 		mutable std::atomic<std::uint32_t> loadFailureCount{ 0 };
 	};

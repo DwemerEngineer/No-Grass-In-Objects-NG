@@ -256,27 +256,7 @@ namespace GrassControl
 	void GrassTerrainCache::Publish(std::uint32_t world, int x, int y, Snapshot fields)
 	{
 		std::scoped_lock lock(mutex);
-		const Key key{ world, x, y };
-
-		auto entry = tiles.find(key);
-		if (entry != tiles.end()) {
-			entry->second = std::move(fields);
-			return;
-		}
-
-		// Queue first so insertion failure can roll back
-		order.push_back(key);
-		try {
-			tiles.emplace(key, std::move(fields));
-		} catch (...) {
-			order.pop_back();
-			throw;
-		}
-
-		if (tiles.size() > Capacity) {
-			tiles.erase(order.front());
-			order.pop_front();
-		}
+		tiles.InsertOrAssign(Key{ world, x, y }, std::move(fields), Capacity);
 	}
 
 	std::array<GrassTerrainCache::Snapshot, 9> GrassTerrainCache::Neighborhood(std::uint32_t world, int x, int y)
@@ -286,9 +266,8 @@ namespace GrassControl
 
 		for (int dy = -1; dy <= 1; ++dy) {
 			for (int dx = -1; dx <= 1; ++dx) {
-				const auto entry = tiles.find(Key{ world, x + dx, y + dy });
-				if (entry != tiles.end())
-					result[NeighborIndex(dx, dy)] = entry->second;
+				if (const auto* entry = tiles.Find(Key{ world, x + dx, y + dy }))
+					result[NeighborIndex(dx, dy)] = *entry;
 			}
 		}
 
@@ -298,8 +277,7 @@ namespace GrassControl
 	void GrassTerrainCache::Clear()
 	{
 		std::scoped_lock lock(mutex);
-		tiles.clear();
-		order.clear();
+		tiles.Clear();
 	}
 
 	GrassPatchCreation::Random::Random(std::uint32_t seed)
