@@ -1,5 +1,6 @@
 #pragma once
 
+#include "GrassControl/SceneGeometry.h"
 #include "GrassControl/Util.h"
 
 namespace GrassControl::CollisionGrid
@@ -31,22 +32,24 @@ namespace GrassControl::CollisionGrid
 		{
 			std::string shape;
 			std::string texture;
-			RE::NiPoint3 center;
-			float radius = 0.0f;
+			std::shared_ptr<const SceneGeometry::TriangleMesh> mesh;
 			std::uint32_t index = 0;
+			// Not alpha tested
+			bool solid = true;
 		};
 
 		std::string rootName;
 		std::vector<Body> bodies;
 		RE::NiPointer<RE::NiNode> root;
 
-		const Util::ShapeSnapshot& Shapes() const;
+		const SceneGeometry::ShapeSnapshot& Shapes() const;
 		const std::vector<Surface>& Surfaces() const;
 
 	private:
-		mutable std::once_flag shapesOnce;
-		mutable Util::ShapeSnapshot shapes;
-		mutable std::once_flag surfacesOnce;
+		void CaptureGeometry() const;
+
+		mutable std::once_flag geometryOnce;
+		mutable SceneGeometry::ShapeSnapshot shapes;
 		mutable std::vector<Surface> surfaces;
 	};
 

@@ -6,49 +6,9 @@
 namespace GrassControl::CollisionGrid
 {
 	constexpr std::size_t MaxObjects = 8192;
-	constexpr std::size_t MaxDepth = 128;
 	constexpr std::size_t MaxShapeVertices = 65536;
-	constexpr float HavokScale = 0.0142875f;
 
-	// The reference transform replaces the model root's transform
-	template <class F>
-	static void VisitModel(RE::NiAVObject* root, F&& visit)
-	{
-		struct PendingNode
-		{
-			RE::NiAVObject* object;
-			RE::NiTransform nodeToModel;
-			std::size_t depth;
-		};
-
-		std::vector<PendingNode> pendingNodes{ { root, {}, 0 } };
-		std::size_t visitedNodes = 0;
-
-		while (!pendingNodes.empty() && visitedNodes++ < MaxObjects) {
-			auto [object, nodeToModel, depth] = pendingNodes.back();
-			pendingNodes.pop_back();
-			if (!object)
-				continue;
-
-			visit(object, nodeToModel);
-
-			auto* node = object->AsNode();
-			if (!node || depth >= MaxDepth)
-				continue;
-
-			for (const auto& child : node->GetChildren()) {
-				if (child)
-					pendingNodes.push_back({ child.get(), nodeToModel * child->local, depth + 1 });
-			}
-		}
-	}
-
-	static RE::NiPoint3 ToPoint3(const RE::hkVector4& vector)
-	{
-		return { vector.quad.m128_f32[0], vector.quad.m128_f32[1], vector.quad.m128_f32[2] };
-	}
-
-	// bhkRigidBodyT derives privately from bhkRigidBody, so netimmerse_cast cannot reach it.
+	// Private inheritance prevents netimmerse_cast from finding bhkRigidBodyT
 	static const RE::bhkRigidBodyT* AsRigidBodyT(RE::bhkWorldObject* body)
 	{
 		static REL::Relocation<const RE::NiRTTI*> rtti{ RE::bhkRigidBodyT::Ni_RTTI };
@@ -76,44 +36,27 @@ namespace GrassControl::CollisionGrid
 			capturedBody.hasOffset = true;
 			const auto& rotation = transformedBody->rotation.vec.quad.m128_f32;
 			capturedBody.offsetRotation = RE::NiQuaternion(rotation[3], rotation[0], rotation[1], rotation[2]).ToRotation();
-			capturedBody.offsetTranslation = ToPoint3(transformedBody->translation);
+			capturedBody.offsetTranslation = Util::ToPoint3(transformedBody->translation);
 		}
 
-		RE::hkTransform identityTransform{};
-		identityTransform.rotation.col0 = RE::hkVector4(1, 0, 0, 0);
-		identityTransform.rotation.col1 = RE::hkVector4(0, 1, 0, 0);
-		identityTransform.rotation.col2 = RE::hkVector4(0, 0, 1, 0);
-		identityTransform.translation = RE::hkVector4(0, 0, 0, 1);
-
 		RE::hkAabb shapeBounds{};
-		shape->GetAabbImpl(identityTransform, 0.0f, shapeBounds);
+		shape->GetAabbImpl(Util::IdentityHkTransform(), 0.0f, shapeBounds);
 
-		const auto boundsMin = ToPoint3(shapeBounds.min);
-		const auto boundsMax = ToPoint3(shapeBounds.max);
+		const auto boundsMin = Util::ToPoint3(shapeBounds.min);
+		const auto boundsMax = Util::ToPoint3(shapeBounds.max);
+		const float worldScaleInverse = RE::bhkWorld::GetWorldScaleInverse();
 		for (int corner = 0; corner < 8; ++corner) {
 			RE::NiPoint3 point{ corner & 1 ? boundsMax.x : boundsMin.x, corner & 2 ? boundsMax.y : boundsMin.y, corner & 4 ? boundsMax.z : boundsMin.z };
 			if (capturedBody.hasOffset)
 				point = capturedBody.offsetRotation * point + capturedBody.offsetTranslation;
 
-			capturedBody.bounds.Add(nodeToModel * (point / HavokScale));
+			capturedBody.bounds.Add(nodeToModel * (point * worldScaleInverse));
 		}
 
 		if (!capturedBody.bounds.Valid() || !std::isfinite(capturedBody.bounds.min.x) || !std::isfinite(capturedBody.bounds.max.x))
 			return std::nullopt;
 
 		return capturedBody;
-	}
-
-	static const char* DiffusePath(RE::BSLightingShaderProperty* property)
-	{
-		if (auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(property->material); material && material->textureSet) {
-			if (const char* path = material->textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse); path && *path)
-				return path;
-		}
-
-		const auto* texture = property->GetBaseTexture();
-
-		return texture && !texture->name.empty() ? texture->name.c_str() : nullptr;
 	}
 
 	void Bounds::Add(const RE::NiPoint3& point)
@@ -136,87 +79,62 @@ namespace GrassControl::CollisionGrid
 		return result;
 	}
 
-	const Util::ShapeSnapshot& Model::Shapes() const
+	void Model::CaptureGeometry() const
 	{
-		std::call_once(shapesOnce, [&] {
+		std::call_once(geometryOnce, [&] {
 			shapes.root = rootName;
 			std::size_t capturedVertexCount = 0;
+			std::uint32_t nextShapeIndex = 0;
 
-			VisitModel(root.get(), [&](RE::NiAVObject* object, const RE::NiTransform& nodeToModel) {
-				auto* shape = object->AsTriShape();
-				if (!shape || capturedVertexCount >= MaxShapeVertices)
-					return;
+			// Alternate textures index shapes in child order
+			SceneGeometry::VisitScene(root.get(), MaxObjects, false, [&](RE::NiAVObject& object, const RE::NiTransform& toModel) {
+				auto* geometry = object.AsGeometry();
+				if (!geometry)
+					return true;
 
-				const auto geometryType = shape->GetType().get();
-				const bool staticShape = geometryType == RE::BSGeometry::Type::kTriShape || geometryType == RE::BSGeometry::Type::kMeshLODTriShape || geometryType == RE::BSGeometry::Type::kSubIndexTriShape;
-				const auto& runtimeData = shape->GetGeometryRuntimeData();
-				const auto* rendererData = runtimeData.rendererData;
+				const auto shapeIndex = nextShapeIndex++;
+				auto* shape = geometry->AsTriShape();
+				if (!shape)
+					return true;
 
-				if (!staticShape || runtimeData.skinInstance || !rendererData || !rendererData->rawVertexData)
-					return;
+				// Keep all cliff triangles for surface queries
+				auto* shader = CliffSurfaces::GetSurfaceShader(*geometry);
+				std::size_t step = 1;
+				if (!shader) {
+					if (capturedVertexCount >= MaxShapeVertices)
+						return true;
 
-				auto vertexLayout = rendererData->vertexDesc;
-				const auto stride = vertexLayout.GetSize();
-				const auto positionOffset = vertexLayout.GetAttributeOffset(RE::BSGraphics::Vertex::Attribute::VA_POSITION);
-				if (stride < sizeof(RE::NiPoint3) || stride > 1024 || positionOffset > stride - sizeof(RE::NiPoint3))
-					return;
-
-				const std::size_t vertexCount = shape->GetTrishapeRuntimeData().vertexCount;
-				const auto remainingVertices = MaxShapeVertices - capturedVertexCount;
-				const auto sampleBudget = std::max<std::size_t>(1, remainingVertices / 4);
-				const auto vertexStep = std::max<std::size_t>(1, vertexCount / sampleBudget);
-				Util::ShapeSnapshot::Shape capturedShape{ object->name.c_str(), {} };
-
-				for (std::size_t index = 0; index < vertexCount; index += vertexStep) {
-					RE::NiPoint3 vertex;
-					std::memcpy(&vertex, rendererData->rawVertexData + stride * index + positionOffset, sizeof(vertex));
-					capturedShape.vertices.push_back(nodeToModel * vertex);
+					const std::size_t vertexCount = shape->GetTrishapeRuntimeData().vertexCount;
+					const auto remaining = MaxShapeVertices - capturedVertexCount;
+					step = std::max<std::size_t>(1, (vertexCount + remaining - 1) / remaining);
 				}
 
-				capturedVertexCount += capturedShape.vertices.size();
-				if (!capturedShape.vertices.empty())
-					shapes.shapes.push_back(std::move(capturedShape));
+				auto mesh = SceneGeometry::CaptureMesh(*shape, toModel, step);
+				if (!mesh)
+					return true;
+
+				capturedVertexCount += mesh->vertices.size();
+				shapes.shapes.push_back({ object.name.c_str(), mesh });
+
+				if (shader) {
+					const auto* alpha = geometry->GetGeometryRuntimeData().alphaProperty.get();
+					const char* texture = CliffSurfaces::GetDiffusePath(shader);
+					surfaces.push_back({ object.name.c_str(), texture ? texture : "", std::move(mesh), shapeIndex, !alpha || !alpha->GetAlphaTesting() });
+				}
+				return true;
 			});
 		});
+	}
 
+	const SceneGeometry::ShapeSnapshot& Model::Shapes() const
+	{
+		CaptureGeometry();
 		return shapes;
 	}
 
 	const std::vector<Model::Surface>& Model::Surfaces() const
 	{
-		std::call_once(surfacesOnce, [&] {
-			std::uint32_t nextShapeIndex = 0;
-			const auto collectSurfaces = [&](const auto& recurse, RE::NiAVObject* object, const RE::NiTransform& nodeToModel, std::size_t depth) -> void {
-				if (!object || depth >= MaxDepth)
-					return;
-
-				if (auto* node = object->AsNode()) {
-					for (const auto& child : node->GetChildren()) {
-						if (child)
-							recurse(recurse, child.get(), nodeToModel * child->local, depth + 1);
-					}
-					return;
-				}
-
-				auto* geometry = object->AsGeometry();
-				if (!geometry)
-					return;
-
-				const auto shapeIndex = nextShapeIndex++;
-				auto* shader = CliffSurfaces::GetSurfaceShader(*geometry);
-				if (!shader)
-					return;
-
-				const auto& bound = geometry->GetModelData().modelBound;
-				if (!(bound.radius > 0.0f))
-					return;
-
-				const char* diffuseTexture = DiffusePath(shader);
-				surfaces.push_back({ object->name.c_str(), diffuseTexture ? diffuseTexture : "", nodeToModel * bound.center, bound.radius * nodeToModel.scale, shapeIndex });
-			};
-			collectSurfaces(collectSurfaces, root.get(), {}, 0);
-		});
-
+		CaptureGeometry();
 		return surfaces;
 	}
 
@@ -237,9 +155,11 @@ namespace GrassControl::CollisionGrid
 		auto model = std::make_shared<Model>();
 		model->rootName = root->name.c_str();
 
-		VisitModel(root.get(), [&](RE::NiAVObject* object, const RE::NiTransform& nodeToModel) {
-			if (auto body = ReadBody(object, nodeToModel))
+		// The reference transform replaces the model root's transform
+		SceneGeometry::VisitScene(root.get(), MaxObjects, false, [&](RE::NiAVObject& object, const RE::NiTransform& toModel) {
+			if (auto body = ReadBody(&object, toModel))
 				model->bodies.push_back(std::move(*body));
+			return true;
 		});
 
 		model->root = std::move(root);
@@ -292,11 +212,6 @@ namespace GrassControl::CollisionGrid
 
 namespace GrassControl::CollisionGrid::PlacementReader
 {
-	static constexpr std::uint32_t Tag(const char (&name)[5])
-	{
-		return std::uint32_t(name[0]) | std::uint32_t(name[1]) << 8 | std::uint32_t(name[2]) << 16 | std::uint32_t(name[3]) << 24;
-	}
-
 	constexpr std::uint32_t RecordDeleted = 0x20;
 	constexpr std::uint32_t RecordInitiallyDisabled = 0x800;
 	constexpr std::uint32_t CellChildrenGroup = 6;
@@ -313,6 +228,7 @@ namespace GrassControl::CollisionGrid::PlacementReader
 
 	static std::mutex persistentMutex;
 	static std::unordered_map<RE::FormID, std::shared_ptr<const PlacementsByCell>> persistentPlacementsByWorld;
+	static std::unordered_map<RE::FormID, std::shared_future<std::shared_ptr<const PlacementsByCell>>> pendingPersistentByWorld;
 
 	static bool HasModel(RE::FormID baseID)
 	{
@@ -324,22 +240,22 @@ namespace GrassControl::CollisionGrid::PlacementReader
 
 	static bool IsCellChild(const RE::FORM& form)
 	{
-		if (form.form == Tag("GRUP"))
+		if (form.form == FourCC("GRUP"))
 			return form.formID == PersistentChildrenGroup || form.formID == TemporaryChildrenGroup;
 
 		switch (form.form) {
-		case Tag("REFR"):
-		case Tag("ACHR"):
-		case Tag("PGRE"):
-		case Tag("PMIS"):
-		case Tag("PARW"):
-		case Tag("PBAR"):
-		case Tag("PBEA"):
-		case Tag("PCON"):
-		case Tag("PFLA"):
-		case Tag("PHZD"):
-		case Tag("NAVM"):
-		case Tag("LAND"):
+		case FourCC("REFR"):
+		case FourCC("ACHR"):
+		case FourCC("PGRE"):
+		case FourCC("PMIS"):
+		case FourCC("PARW"):
+		case FourCC("PBAR"):
+		case FourCC("PBEA"):
+		case FourCC("PCON"):
+		case FourCC("PFLA"):
+		case FourCC("PHZD"):
+		case FourCC("NAVM"):
+		case FourCC("LAND"):
 			return true;
 		default:
 			return false;
@@ -353,10 +269,10 @@ namespace GrassControl::CollisionGrid::PlacementReader
 
 		do {
 			switch (file.GetCurrentSubRecordType()) {
-			case Tag("NAME"):
+			case FourCC("NAME"):
 				file.ReadData(&rawBaseID, sizeof(rawBaseID));
 				break;
-			case Tag("DATA"):
+			case FourCC("DATA"):
 				{
 					float positionAndRotation[6];
 					if (file.GetCurrentSubRecordSize() >= sizeof(positionAndRotation) && file.ReadData(positionAndRotation, sizeof(positionAndRotation))) {
@@ -365,7 +281,7 @@ namespace GrassControl::CollisionGrid::PlacementReader
 					}
 					break;
 				}
-			case Tag("XSCL"):
+			case FourCC("XSCL"):
 				file.ReadData(&record.placement.scale, sizeof(float));
 				break;
 			default:
@@ -394,11 +310,11 @@ namespace GrassControl::CollisionGrid::PlacementReader
 		if (!reader->SeekCell(world, x, y))
 			return;
 
-		if (!reader->SeekNextForm(true) || reader->currentform.form != Tag("GRUP") || reader->currentform.formID != CellChildrenGroup)
+		if (!reader->SeekNextForm(true) || reader->currentform.form != FourCC("GRUP") || reader->currentform.formID != CellChildrenGroup)
 			return;
 
 		while (reader->SeekNextForm(true) && IsCellChild(reader->currentform)) {
-			if (reader->currentform.form != Tag("REFR"))
+			if (reader->currentform.form != FourCC("REFR"))
 				continue;
 
 			// Later plugins replace earlier reference records
@@ -410,57 +326,58 @@ namespace GrassControl::CollisionGrid::PlacementReader
 		}
 	}
 
-	static std::uint64_t CellKey(int x, int y)
-	{
-		const auto cellX = std::uint64_t(std::uint32_t(x)) << 32;
-		const auto cellY = std::uint32_t(y);
-
-		return cellX | cellY;
-	}
-
 	// Persistent references must be copied on the main thread
 	static std::shared_ptr<const PlacementsByCell> GetPersistentPlacements(RE::TESWorldSpace* world)
 	{
+		const auto worldID = world->GetFormID();
+		std::shared_future<std::shared_ptr<const PlacementsByCell>> pending;
 		{
 			std::scoped_lock lock(persistentMutex);
-			if (const auto it = persistentPlacementsByWorld.find(world->GetFormID()); it != persistentPlacementsByWorld.end())
+			if (const auto it = persistentPlacementsByWorld.find(worldID); it != persistentPlacementsByWorld.end())
 				return it->second;
-		}
+			if (const auto it = pendingPersistentByWorld.find(worldID); it != pendingPersistentByWorld.end()) {
+				pending = it->second;
+			} else {
+				auto* tasks = SKSE::GetTaskInterface();
+				if (!tasks)
+					return nullptr;
 
-		auto* tasks = SKSE::GetTaskInterface();
-		if (!tasks)
-			return nullptr;
+				auto placementPromise = std::make_shared<std::promise<std::shared_ptr<const PlacementsByCell>>>();
+				pending = placementPromise->get_future().share();
+				pendingPersistentByWorld.emplace(worldID, pending);
 
-		auto placementPromise = std::make_shared<std::promise<PlacementsByCell>>();
-		auto placementFuture = placementPromise->get_future();
+				tasks->AddTask([placementPromise, world, worldID] {
+					PlacementsByCell placementsByCell;
+					if (auto* persistentCell = world->persistentCell) {
+						persistentCell->ForEachReference([&](RE::TESObjectREFR* reference) {
+							const auto* base = reference->GetBaseObject();
+							if (!base || reference->IsDisabled() || reference->IsDeleted() || reference->Is(RE::FormType::ActorCharacter) || !HasModel(base->GetFormID()))
+								return RE::BSContainer::ForEachResult::kContinue;
 
-		tasks->AddTask([placementPromise, world] {
-			PlacementsByCell placementsByCell;
-			if (auto* persistentCell = world->persistentCell) {
-				persistentCell->ForEachReference([&](RE::TESObjectREFR* reference) {
-					const auto* base = reference->GetBaseObject();
-					if (!base || reference->IsDisabled() || reference->IsDeleted() || reference->Is(RE::FormType::ActorCharacter) || !HasModel(base->GetFormID()))
-						return RE::BSContainer::ForEachResult::kContinue;
+							const auto position = reference->GetPosition();
+							const int cellX = static_cast<int>(std::floor(position.x / 4096.0f));
+							const int cellY = static_cast<int>(std::floor(position.y / 4096.0f));
+							placementsByCell[Util::PackCellKey64(cellX, cellY)].push_back({ reference->GetFormID(), base->GetFormID(), position, reference->GetAngle(), reference->GetScale() });
 
-					const auto position = reference->GetPosition();
-					const int cellX = static_cast<int>(std::floor(position.x / 4096.0f));
-					const int cellY = static_cast<int>(std::floor(position.y / 4096.0f));
-					placementsByCell[CellKey(cellX, cellY)].push_back({ reference->GetFormID(), base->GetFormID(), position, reference->GetAngle(), reference->GetScale() });
+							return RE::BSContainer::ForEachResult::kContinue;
+						});
+					}
 
-					return RE::BSContainer::ForEachResult::kContinue;
+					auto result = std::make_shared<const PlacementsByCell>(std::move(placementsByCell));
+					{
+						std::scoped_lock lock(persistentMutex);
+						if (pendingPersistentByWorld.erase(worldID) > 0)
+							persistentPlacementsByWorld.try_emplace(worldID, result);
+					}
+					placementPromise->set_value(std::move(result));
 				});
 			}
+		}
 
-			placementPromise->set_value(std::move(placementsByCell));
-		});
-
-		if (placementFuture.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
+		if (pending.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
 			return nullptr;
 
-		auto placementsByCell = std::make_shared<const PlacementsByCell>(placementFuture.get());
-		std::scoped_lock lock(persistentMutex);
-
-		return persistentPlacementsByWorld.try_emplace(world->GetFormID(), std::move(placementsByCell)).first->second;
+		return pending.get();
 	}
 
 	std::optional<Placements> Read(RE::TESWorldSpace* world, int x, int y)
@@ -483,7 +400,7 @@ namespace GrassControl::CollisionGrid::PlacementReader
 				placements.push_back(record.placement);
 		}
 
-		if (const auto it = persistent->find(CellKey(x, y)); it != persistent->end()) {
+		if (const auto it = persistent->find(Util::PackCellKey64(x, y)); it != persistent->end()) {
 			for (const auto& placement : it->second) {
 				if (!records.contains(placement.reference))
 					placements.push_back(placement);
@@ -497,5 +414,6 @@ namespace GrassControl::CollisionGrid::PlacementReader
 	{
 		std::scoped_lock lock(persistentMutex);
 		persistentPlacementsByWorld.clear();
+		pendingPersistentByWorld.clear();
 	}
 }

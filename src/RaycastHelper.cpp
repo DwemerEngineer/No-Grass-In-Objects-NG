@@ -1,12 +1,13 @@
 #include "GrassControl/RaycastHelper.h"
 #include "GrassControl/Engine.h"
+#include "GrassControl/SceneGeometry.h"
 
 namespace GrassControl
 {
 	RaycastHelper::RaycastHelper(float rayHeight, float rayDepth, const std::string& layers, std::unique_ptr<Util::CachedFormList> ignored, std::unique_ptr<Util::CachedFormList> textures, std::unique_ptr<Util::CachedFormList> cliffs, std::unique_ptr<Util::CachedFormList> grassTypes) :
 		RayHeight(rayHeight), RayDepth(rayDepth), Ignore(std::move(ignored)), Textures(std::move(textures)), Cliffs(std::move(cliffs)), Grasses(std::move(grassTypes))
 	{
-		for (const auto& token : Util::StringHelpers::SplitAtAny(layers, { ' ', ',', '\t', '+' }, true)) {
+		for (const auto& token : Util::StringHelpers::SplitAtAny(layers, " ,\t+", true)) {
 			if (const auto layer = Util::ParseCollisionLayer(token))
 				RaycastMask |= 1ULL << *layer;
 			else
@@ -41,7 +42,7 @@ namespace GrassControl
 		const std::size_t count = width > 0 ? points.size() : 1;
 
 		for (std::size_t i = 0; i < count; ++i) {
-			// Distant cells fall back to their own terrain
+			// Distant terrain may be outside the loaded grid
 			auto* texture = tes->GetLandTexture(points[i]);
 			if (!texture && land && land->loadedData)
 				texture = RE::GetLandTexture(land, &points[i]);
@@ -58,10 +59,12 @@ namespace GrassControl
 		return (Cliffs && Cliffs->Contains(formID)) || cliffObjects.contains(formID);
 	}
 
-	bool RaycastHelper::HasCliffShapeRule(RE::FormID formID) const
+	const CliffObject* RaycastHelper::CliffShapeRule(RE::FormID formID) const
 	{
 		const auto rule = cliffObjects.find(formID);
-		return rule != cliffObjects.end() && (!rule->second.allowedShapes.empty() || !rule->second.blockedShapes.empty());
+		if (rule == cliffObjects.end() || (rule->second.allowedShapes.empty() && rule->second.blockedShapes.empty()))
+			return nullptr;
+		return &rule->second;
 	}
 
 	bool RaycastHelper::IsCliffAt(const PhysicsRaycast::HitResult& hit, const RE::NiPoint3& point) const
@@ -69,12 +72,8 @@ namespace GrassControl
 		if (!hit.hitCliff)
 			return false;
 
-		const auto rule = cliffObjects.find(hit.formID);
-		if (rule == cliffObjects.end() || (rule->second.allowedShapes.empty() && rule->second.blockedShapes.empty()))
-			return true;
-
-		const auto names = PhysicsRaycast::GetSingleton().GetShapeNames(hit, point);
-		return names && Util::IsShapeAllowed(names->shape, names->root, rule->second.allowedShapes, rule->second.blockedShapes);
+		const auto* rule = CliffShapeRule(hit.formID);
+		return !rule || PhysicsRaycast::GetSingleton().IsCliffShapeAllowed(hit, point, *rule);
 	}
 
 	bool RaycastHelper::CanPlaceGrass(RE::TESObjectLAND* land, float x, float y, float z, RE::GrassParam* param, bool ignoreCliffs) const
@@ -84,21 +83,25 @@ namespace GrassControl
 
 		auto* cell = land->GetSaveParentCell();
 		auto& physics = PhysicsRaycast::GetSingleton();
-		const glm::vec4 begin(x, y, z - RayDepth, 0), end(x, y, z + RayHeight, 0);
+		// Cliff grass starts above its own surface to avoid self-hits
+		const float lift = ignoreCliffs ? RayDepth + 1.0f : 0.0f;
+		const glm::vec4 begin(x, y, z + lift - RayDepth, 0), end(x, y, z + lift + RayHeight, 0);
 
 		const auto result = Mode >= 1 ? physics.CastVolume(begin, end, cell, param, *this, ignoreCliffs) : physics.CastRay(begin, end, cell, *this, ignoreCliffs);
 		if (result.status != PhysicsRaycast::QueryStatus::Success)
 			return true;
 
 		for (const auto& hit : result.hits) {
+			// Use the blade position when matching cliff shapes
+			if (ignoreCliffs && IsCliffAt(hit, { x, y, z }))
+				continue;
+
 			const auto at = Mode >= 1 ? glm::vec4(x, y, z, 0) : begin + (end - begin) * hit.hitFraction;
 			const RE::NiPoint3 point{ at.x, at.y, at.z };
-			if (ignoreCliffs && IsCliffAt(hit, point))
-				continue;
 
 			if (const auto rule = partIgnoredObjects.find(hit.formID); rule != partIgnoredObjects.end()) {
 				const auto names = physics.GetShapeNames(hit, point);
-				if (names && Util::MatchesShape(names->shape, names->root, rule->second.ignoredShapes))
+				if (names && SceneGeometry::MatchesShape(names->shape, names->root, rule->second.ignoredShapes))
 					continue;
 			}
 

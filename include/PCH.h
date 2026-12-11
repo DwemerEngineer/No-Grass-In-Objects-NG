@@ -72,6 +72,7 @@
 #include <oneapi/tbb/task_group.h>
 #include <oneapi/tbb/task_scheduler_observer.h>
 
+#include <CLibUtil/editorID.hpp>
 #include <CLibUtil/String.hpp>
 #include <SimpleIni.h>
 #include <xbyak/xbyak.h>

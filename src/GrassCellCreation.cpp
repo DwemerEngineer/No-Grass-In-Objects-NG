@@ -224,15 +224,12 @@ namespace GrassControl::DistantGrass
 		lock.unlock();
 
 		const auto unavailableBefore = PhysicsRaycast::UnavailableQueries();
-		patchCreation.PrepareSmooth(manager, fromCache);
-		if (have == GrassState::None)
-			manager->AddCellGrass(cell, abort);
-		else
-			SwapCellGrass(manager, cell, abort);
-
-		GrassPatchCreation::ReleaseNativePlacement();
-		if (!*abort)
-			patchCreation.AddCliffGrass(manager, cliffSurfaces);
+		patchCreation.PlaceGrass(manager, fromCache, cliffSurfaces.get(), [&] {
+			if (have == GrassState::None)
+				manager->AddCellGrass(cell, abort);
+			else
+				SwapCellGrass(manager, cell, abort);
+		});
 
 		// Retry if collision became unavailable during placement
 		const bool unfiltered = requireCollision && PhysicsRaycast::UnavailableQueries() != unavailableBefore;

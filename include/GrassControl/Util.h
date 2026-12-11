@@ -108,21 +108,20 @@ namespace GrassControl::Util
 		return layer;
 	}
 
-	inline bool MatchesShape(std::string_view name, std::string_view rootName, const std::unordered_set<std::string>& patterns)
+	inline RE::NiPoint3 ToPoint3(const RE::hkVector4& vector) noexcept
 	{
-		for (const auto& pattern : patterns) {
-			if (name == pattern || name == std::string(rootName) + ":" + pattern) {
-				return true;
-			}
-		}
-
-		return false;
+		return { vector.quad.m128_f32[0], vector.quad.m128_f32[1], vector.quad.m128_f32[2] };
 	}
 
-	inline bool IsShapeAllowed(std::string_view name, std::string_view rootName,
-		const std::unordered_set<std::string>& allowed, const std::unordered_set<std::string>& blocked)
+	inline RE::hkTransform IdentityHkTransform() noexcept
 	{
-		return (allowed.empty() || MatchesShape(name, rootName, allowed)) && !MatchesShape(name, rootName, blocked);
+		RE::hkTransform transform{};
+		transform.rotation.col0 = RE::hkVector4(1, 0, 0, 0);
+		transform.rotation.col1 = RE::hkVector4(0, 1, 0, 0);
+		transform.rotation.col2 = RE::hkVector4(0, 0, 1, 0);
+		transform.translation = RE::hkVector4(0, 0, 0, 1);
+
+		return transform;
 	}
 
 	struct WorldCellKey
@@ -308,27 +307,6 @@ namespace GrassControl::Util
 		return path;
 	}
 
-	inline constexpr std::size_t MaxSceneObjects = 4096;
-	inline constexpr std::size_t MaxSceneVertices = 262144;
-
-	// World-space vertices owned independently of the scene graph
-	struct ShapeSnapshot
-	{
-		struct Shape
-		{
-			std::string name;
-			std::vector<RE::NiPoint3> vertices;
-		};
-
-		std::string root;
-		std::vector<Shape> shapes;
-	};
-
-	// Caller retains the attached root and holds the renderer lock
-	std::optional<ShapeSnapshot> CaptureShapes(RE::NiAVObject* root);
-
-	const ShapeSnapshot::Shape* ClosestShape(const ShapeSnapshot& snapshot, const RE::NiPoint3& position);
-
 	class CachedFormList final
 	{
 	public:
@@ -355,19 +333,29 @@ namespace GrassControl::Util
 				if (!removeEmpty || !part.empty())
 					tokens.emplace_back(part.begin(), part.end());
 			}
+
 			return tokens;
 		}
 
-		inline std::vector<std::string> SplitAtAny(const std::string& str, const std::vector<char>& delims, bool removeEmpty)
+		inline std::vector<std::string> SplitAtAny(std::string_view str, std::string_view delims, bool removeEmpty)
 		{
-			std::string tmp = str;
-			constexpr char finalDelim = ',';
+			std::vector<std::string> tokens;
+			std::size_t start = 0;
 
-			for (auto delim : delims) {
-				std::ranges::replace(tmp, delim, finalDelim);
+			while (start <= str.size()) {
+				const auto end = str.find_first_of(delims, start);
+				const auto part = end == std::string_view::npos ? str.substr(start) : str.substr(start, end - start);
+
+				if (!removeEmpty || !part.empty())
+					tokens.emplace_back(part);
+
+				if (end == std::string_view::npos)
+					break;
+
+				start = end + 1;
 			}
 
-			return Split(tmp, finalDelim, removeEmpty);
+			return tokens;
 		}
 
 		inline std::string ToLower(std::string_view value)

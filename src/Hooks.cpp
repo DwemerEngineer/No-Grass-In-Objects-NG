@@ -251,7 +251,7 @@ namespace GrassControl
 					REL::safe_write(addr + 2, static_cast<std::uint8_t>(mode));
 			}
 
-			// Shared placement starts a new buffer when full, while native placement would overrun it
+			// Native placement overruns full buffers
 			if (Config::ExtendGrassCount)
 				REL::safe_write(RELOCATION_ID(15220, 15385).address() + REL::Relocate(0x433 - 0x3C0, 0x68, 0x433 - 0x3C0), REL::NOP6, 6);
 
@@ -445,7 +445,7 @@ namespace GrassControl
 
 			{
 				const auto worker = RELOCATION_ID(18137, 18527).address();
-				// AE branches to coordinate tasks before the cell call, so replace that gate
+				// Replace the AE gate before coordinate tasks bypass the cell call
 				const auto addr = worker + REL::Relocate(0x17, 0x1B, 0x17);
 
 				struct CellLoadDispatchPatch : CodeGenerator

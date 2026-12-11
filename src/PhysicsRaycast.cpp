@@ -6,6 +6,7 @@
 #include "GrassControl/DistantGrass.h"
 #include "GrassControl/Engine.h"
 #include "GrassControl/RaycastHelper.h"
+#include "GrassControl/SceneGeometry.h"
 #include "GrassControl/Util.h"
 
 namespace GrassControl
@@ -35,7 +36,7 @@ namespace GrassControl
 		       std::isfinite(lengthSquared) && lengthSquared > 0.000001 && lengthSquared < 4.0;
 	}
 
-	// Count waiting writers before polling so new grass readers yield
+	// Make new readers yield while a writer waits
 	void PhysicsRaycast::WorldReadGate::EnterWriteLock(RE::BSReadWriteLock* lock, WriteLockFunc enterWriteLock)
 	{
 		const bool watched = lock == watchedLock.load(std::memory_order_relaxed);
@@ -52,7 +53,7 @@ namespace GrassControl
 
 	void PhysicsRaycast::WorldReadGate::Enter(RE::bhkWorld* world)
 	{
-		// Reentrant queries must not wait on a writer blocked by this thread's read lock
+		// Avoid waiting on a writer blocked by our read lock
 		if (depth++)
 			return;
 
@@ -94,20 +95,21 @@ namespace GrassControl
 
 	void PhysicsRaycast::QueryResources::SetShape(int mode, float halfWidthX, float halfWidthY, float radius, float height)
 	{
+		const float havokScale = RE::bhkWorld::GetWorldScale();
 		auto* wrapper = shape.get();
 		if (mode == 1) {
 			auto* capsule = static_cast<RE::hkpCapsuleShape*>(wrapper->referencedObject.get());
-			const float scaledRadius = radius * HavokScale;
+			const float scaledRadius = radius * havokScale;
 			capsule->radius = scaledRadius;
 
 			// Havok stores the radius in both endpoint W components
 			capsule->vertexA = RE::hkVector4(0.0f, 0.0f, 0.0f, scaledRadius);
-			capsule->vertexB = RE::hkVector4(0.0f, 0.0f, height * HavokScale, scaledRadius);
+			capsule->vertexB = RE::hkVector4(0.0f, 0.0f, height * havokScale, scaledRadius);
 		} else {
 			auto* box = static_cast<RE::hkpBoxShape*>(wrapper->referencedObject.get());
-			const float halfExtentX = halfWidthX * HavokScale;
-			const float halfExtentY = halfWidthY * HavokScale;
-			const float halfExtentZ = std::abs(height) * HavokScale / 2.0f;
+			const float halfExtentX = halfWidthX * havokScale;
+			const float halfExtentY = halfWidthY * havokScale;
+			const float halfExtentZ = std::abs(height) * havokScale / 2.0f;
 
 			// Havok stores the smallest half extent in W
 			box->halfExtents = RE::hkVector4(halfExtentX, halfExtentY, halfExtentZ, std::min({ halfExtentX, halfExtentY, halfExtentZ }));
@@ -185,8 +187,8 @@ namespace GrassControl
 			return false;
 
 		hit.hitCliff = settings.IsCliff(hit.formID);
-		// Defer shape-filtered cliffs until the caller resolves the hit shape
-		const bool shapeRule = hit.hitCliff && settings.HasCliffShapeRule(hit.formID);
+		// Resolve shape filters after collecting hits
+		const bool shapeRule = hit.hitCliff && settings.CliffShapeRule(hit.formID);
 		if (ignoreCliff && hit.hitCliff && !shapeRule)
 			return false;
 
@@ -210,7 +212,7 @@ namespace GrassControl
 						size.halfWidthX = widthX / 2;
 					if (widthY > 0)
 						size.halfWidthY = widthY / 2;
-					size.radius = std::max(size.halfWidthX, size.halfWidthY) / 2;
+					size.radius = std::max(size.halfWidthX, size.halfWidthY);
 				}
 
 				size.halfWidthX *= static_cast<float>(settings.WidthMultiplier);
@@ -298,8 +300,9 @@ namespace GrassControl
 		if (!world || !CellHasCollision(cell) || cell.GetbhkWorld() != owner.get())
 			return { QueryStatus::Unavailable, {}, "Havok world changed or cell is unloading" };
 
-		const auto havokStart = start * HavokScale;
-		const auto havokEnd = end * HavokScale;
+		const float havokScale = RE::bhkWorld::GetWorldScale();
+		const auto havokStart = start * havokScale;
+		const auto havokEnd = end * havokScale;
 
 		if (volumeQuery) {
 			if (!world->collisionInput)
@@ -502,8 +505,9 @@ namespace GrassControl
 				constructed = RE::ConstructBoxShape(storage, &extents);
 
 				if (constructed && REL::Module::IsAE()) {
+					const float havokScale = RE::bhkWorld::GetWorldScale();
 					BoxInfo info{};
-					info.halfExtents = RE::hkVector4(halfWidthX * HavokScale, halfWidthY * HavokScale, height * HavokScale / 2, 0);
+					info.halfExtents = RE::hkVector4(halfWidthX * havokScale, halfWidthY * havokScale, height * havokScale / 2, 0);
 					RE::InitializeBoxShape(constructed, &info);
 				}
 			}
@@ -527,12 +531,7 @@ namespace GrassControl
 			if (!storage)
 				return false;
 
-			RE::hkTransform identityTransform{};
-			identityTransform.rotation.col0 = RE::hkVector4(1, 0, 0, 0);
-			identityTransform.rotation.col1 = RE::hkVector4(0, 1, 0, 0);
-			identityTransform.rotation.col2 = RE::hkVector4(0, 0, 1, 0);
-			identityTransform.translation = RE::hkVector4(0, 0, 0, 1);
-
+			const auto identityTransform = Util::IdentityHkTransform();
 			auto* constructed = RE::ConstructSimpleShapePhantom(storage, static_cast<RE::hkpShape*>(shape->referencedObject.get()), identityTransform, 0);
 			if (!constructed) {
 				RE::hkMemoryRouter::GetInstance().Heap->BlockFree(storage, sizeof(RE::hkpSimpleShapePhantom));
@@ -600,7 +599,7 @@ namespace GrassControl
 			for (std::uint32_t y = 0; y < grid->length; ++y) {
 				auto* neighbor = grid->GetCell(x, y);
 
-				// Empty slots beyond the worldspace edge have no collision to wait for
+				// Empty worldspace slots have no collision to load
 				const auto* at = neighbor ? neighbor->GetCoordinates() : nullptr;
 				if (!at)
 					continue;
@@ -641,7 +640,7 @@ namespace GrassControl
 		if (!tes || !manager || manager->generateGrassDataFiles)
 			return;
 
-		// Collision loads over several frames, so space out retries
+		// Space out retries while collision loads
 		const auto now = std::chrono::steady_clock::now();
 		if (now - lastRetry < std::chrono::milliseconds(100))
 			return;
@@ -670,7 +669,7 @@ namespace GrassControl
 
 	void PhysicsRaycast::ThreadMemory::Send(std::uint32_t type) const
 	{
-		// Use the same thread key for Havok start and exit events
+		// Havok start and exit events require the same thread key
 		ThreadEvent event{ this, type };
 		RE::SendHavokThreadEvent(&event);
 	}
@@ -689,7 +688,7 @@ namespace GrassControl
 		if (const auto* router = RE::hkMemoryRouter::GetInstancePtr())
 			return router->Heap != nullptr;
 
-		// Construct query storage before ThreadMemory so it outlives the cleanup
+		// Query storage must outlive ThreadMemory cleanup
 		resources.Reset();
 		auto& memory = GetThreadMemory();
 		if (!memory.started) {
@@ -723,28 +722,48 @@ namespace GrassControl
 
 	std::optional<PhysicsRaycast::ShapeNames> PhysicsRaycast::GetShapeNames(const HitResult& hit, RE::NiPoint3 position)
 	{
+		float scale = 1.0f;
+		const auto snapshot = GetShapeSnapshot(hit, position, scale);
+		if (snapshot) {
+			if (const auto* shape = SceneGeometry::ClosestShape(*snapshot, position))
+				return ShapeNames{ shape->name, snapshot->root };
+		}
+		return std::nullopt;
+	}
+
+	bool PhysicsRaycast::IsCliffShapeAllowed(const HitResult& hit, RE::NiPoint3 position, const CliffObject& rule)
+	{
+		float scale = 1.0f;
+		const auto snapshot = GetShapeSnapshot(hit, position, scale);
+		// The overlap is measured in world units
+		return snapshot && SceneGeometry::IsShapeAllowedAt(*snapshot, position, rule.allowedShapes, rule.blockedShapes, rule.shapeOverlap * scale);
+	}
+
+	std::shared_ptr<const SceneGeometry::ShapeSnapshot> PhysicsRaycast::GetShapeSnapshot(const HitResult& hit, RE::NiPoint3& position, float& scale)
+	{
+		// Preloaded meshes share the model space and lifetime
 		if (hit.instance) {
 			const auto& instance = *hit.instance;
-			if (const auto* shape = Util::ClosestShape(instance.model->Shapes(), instance.toModel * position))
-				return ShapeNames{ shape->name, instance.model->rootName };
-			return std::nullopt;
+			position = instance.toModel * position;
+			scale = std::abs(instance.toModel.scale);
+			return { instance.model, &instance.model->Shapes() };
 		}
 
 		std::shared_lock lock(queryMutex);
 
 		if (queriesDisabled)
-			return std::nullopt;
+			return nullptr;
 
 		const auto& handle = hit.reference;
 		const auto reference = handle.get();
 		if (!reference)
-			return std::nullopt;
+			return nullptr;
 
 		const auto* cell = reference->GetParentCell();
 		if (!cell || !cell->IsAttached())
-			return std::nullopt;
+			return nullptr;
 
-		std::shared_ptr<const Util::ShapeSnapshot> snapshot;
+		std::shared_ptr<const SceneGeometry::ShapeSnapshot> snapshot;
 		{
 			std::scoped_lock cacheLock(shapeCache.mutex);
 			const auto now = std::chrono::steady_clock::now();
@@ -760,27 +779,24 @@ namespace GrassControl
 		if (!snapshot) {
 			auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
 			if (!renderer)
-				return std::nullopt;
+				return nullptr;
 
-			std::optional<Util::ShapeSnapshot> captured;
+			std::optional<SceneGeometry::ShapeSnapshot> captured;
 			{
 				renderer->Lock();
 				const SKSE::stl::scope_exit rendererLock([renderer] { renderer->Unlock(); });
 
 				RE::NiPointer<RE::NiAVObject> root(reference->Get3D());
 				if (root)
-					captured = Util::CaptureShapes(root.get());
+					captured = SceneGeometry::CaptureShapes(root.get());
 			}
 
-			// Cache failed captures to avoid repeating scene walks for each candidate
-			snapshot = captured ? std::make_shared<const Util::ShapeSnapshot>(std::move(*captured)) : std::make_shared<const Util::ShapeSnapshot>();
+			// Cache failures to avoid a scene walk per candidate
+			snapshot = captured ? std::make_shared<const SceneGeometry::ShapeSnapshot>(std::move(*captured)) : std::make_shared<const SceneGeometry::ShapeSnapshot>();
 			std::scoped_lock cacheLock(shapeCache.mutex);
 			shapeCache.snapshots.try_emplace(handle.native_handle(), snapshot);
 		}
 
-		if (const auto* shape = Util::ClosestShape(*snapshot, position))
-			return ShapeNames{ shape->name, snapshot->root };
-
-		return std::nullopt;
+		return snapshot;
 	}
 }

@@ -1,6 +1,6 @@
 #pragma once
 
-namespace GrassControl::Util
+namespace GrassControl::SceneGeometry
 {
 	struct ShapeSnapshot;
 }
@@ -14,6 +14,7 @@ namespace GrassControl::CollisionGrid
 namespace GrassControl
 {
 	class RaycastHelper;
+	struct CliffObject;
 
 	class PhysicsRaycast final
 	{
@@ -68,6 +69,8 @@ namespace GrassControl
 
 		std::optional<ShapeNames> GetShapeNames(const HitResult& hit, RE::NiPoint3 position);
 
+		bool IsCliffShapeAllowed(const HitResult& hit, RE::NiPoint3 position, const CliffObject& rule);
+
 		static bool ValidateSettings(const RaycastHelper& settings);
 
 		static bool ValidPoint(float x, float y, float z);
@@ -85,7 +88,7 @@ namespace GrassControl
 		// Game thread only
 		void Update();
 
-		// Thread-local count of unavailable queries that need a filtering retry
+		// Per-thread count of queries needing a retry
 		static std::uint32_t UnavailableQueries() { return unavailableQueries; }
 
 		static void AddUnavailableQueries(std::uint32_t count) { unavailableQueries += count; }
@@ -94,7 +97,9 @@ namespace GrassControl
 		static bool EnsureThreadMemory();
 
 	private:
-		inline static constexpr float HavokScale = 0.0142875f;
+		// Convert position to snapshot space and return its scale
+		std::shared_ptr<const SceneGeometry::ShapeSnapshot> GetShapeSnapshot(const HitResult& hit, RE::NiPoint3& position, float& scale);
+
 		inline static constexpr double MaxDimension = 65536.0;
 		inline static constexpr std::size_t MaxHits = 4096;
 
@@ -148,11 +153,11 @@ namespace GrassControl
 			return memory;
 		}
 
-		// Share snapshots between workers to avoid repeated scene walks under the renderer lock
+		// Share snapshots to avoid repeated scene walks under the renderer lock
 		struct ShapeCache
 		{
 			std::mutex mutex;
-			std::unordered_map<std::uint32_t, std::shared_ptr<const Util::ShapeSnapshot>> snapshots;
+			std::unordered_map<std::uint32_t, std::shared_ptr<const SceneGeometry::ShapeSnapshot>> snapshots;
 			std::chrono::steady_clock::time_point snapshotsTaken = std::chrono::steady_clock::now();
 		};
 

@@ -2,7 +2,7 @@
 
 namespace RE
 {
-	// Seasons of Skyrim redirects this getter to the active seasonal grass list.
+	// Seasons of Skyrim redirects this getter to seasonal grass
 	inline BSSimpleList<TESGrass*>& GetGrassList(TESLandTexture* texture)
 	{
 		static REL::Relocation<BSSimpleList<TESGrass*>& (*)(TESLandTexture*)> func{ RELOCATION_ID(18414, 18845) };
@@ -73,7 +73,7 @@ namespace RE
 		return func(tes, x, y);
 	}
 
-	// Finds the worldspace's cell or creates a blank one, without reading plugin records
+	// Create missing cells without reading plugin records
 	inline TESObjectCELL* CreateCellAt(TESDataHandler* dataHandler, int x, int y, TESWorldSpace* world)
 	{
 		static REL::Relocation<TESObjectCELL* (*)(TESDataHandler*, int, int, TESWorldSpace*, bool)> func{ RELOCATION_ID(13620, 13718) };
@@ -202,5 +202,13 @@ namespace RE
 	{
 		static REL::Relocation<void (*)(void*, const void*)> func{ RELOCATION_ID(77215, 79103) };
 		func(nullptr, event);
+	}
+}
+
+namespace GrassControl
+{
+	inline constexpr std::uint32_t FourCC(const char (&name)[5]) noexcept
+	{
+		return std::uint32_t(name[0]) | (std::uint32_t(name[1]) << 8) | (std::uint32_t(name[2]) << 16) | (std::uint32_t(name[3]) << 24);
 	}
 }

@@ -38,11 +38,11 @@ namespace GrassControl
 
 		bool IsCliff(RE::FormID formID) const;
 
-		bool HasCliffShapeRule(RE::FormID formID) const;
+		const CliffObject* CliffShapeRule(RE::FormID formID) const;
 
 		bool IsCliffAt(const PhysicsRaycast::HitResult& hit, const RE::NiPoint3& point) const;
 
-		// Collision only, texture filtering belongs to the caller
+		// Caller handles texture filtering
 		bool CanPlaceGrass(RE::TESObjectLAND* land, float x, float y, float z, RE::GrassParam* param, bool ignoreCliffs) const;
 	};
 }

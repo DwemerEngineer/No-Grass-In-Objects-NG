@@ -6,11 +6,6 @@
 
 namespace GrassControl::CollisionGrid
 {
-	static RE::NiPoint3 ToPoint3(const RE::hkVector4& vector)
-	{
-		return { vector.quad.m128_f32[0], vector.quad.m128_f32[1], vector.quad.m128_f32[2] };
-	}
-
 	static bool CastShape(const RE::hkpShape* shape, const RE::hkpShapeRayCastInput& input, RE::hkpShapeRayCastOutput& output)
 	{
 		using CastRay = bool* (*)(const RE::hkpShape*, bool*, const RE::hkpShapeRayCastInput&, RE::hkpShapeRayCastOutput&);
@@ -72,10 +67,10 @@ namespace GrassControl::CollisionGrid
 
 	std::optional<Hit> CellGeometry::Cast(const Instance& instance, const RE::NiPoint3& start, const RE::NiPoint3& end) const
 	{
-		constexpr float HavokScale = 0.0142875f;
+		const float havokScale = RE::bhkWorld::GetWorldScale();
 		const auto* body = instance.body;
-		auto localStart = instance.toLocal * start * HavokScale;
-		auto localEnd = instance.toLocal * end * HavokScale;
+		auto localStart = instance.toLocal * start * havokScale;
+		auto localEnd = instance.toLocal * end * havokScale;
 
 		if (body->hasOffset) {
 			const auto inverseRotation = body->offsetRotation.Transpose();
@@ -93,7 +88,7 @@ namespace GrassControl::CollisionGrid
 		if (!CastShape(body->shape, input, output) || !(output.hitFraction >= 0.0f && output.hitFraction <= 1.0f))
 			return std::nullopt;
 
-		auto normal = ToPoint3(output.normal);
+		auto normal = Util::ToPoint3(output.normal);
 		if (body->hasOffset)
 			normal = body->offsetRotation * normal;
 
@@ -399,6 +394,9 @@ namespace GrassControl::CollisionGrid
 				const char* path = modelForm ? modelForm->GetModel() : nullptr;
 				auto model = path && *path ? models.Load(path) : nullptr;
 				if (!model)
+					continue;
+
+				if (!std::isfinite(placement.scale) || placement.scale == 0.0f)
 					continue;
 
 				RE::NiTransform modelToWorld;
