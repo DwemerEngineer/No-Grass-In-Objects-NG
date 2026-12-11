@@ -43,7 +43,7 @@ namespace GrassControl::Config
 	inline std::string SkipPregenerateWorldSpaces = "DLC2ApocryphaWorld;DLC01Boneyard;WindhelmPitWorldspace";
 	inline std::string OnlyPregenerateWorldSpaces = "";
 	inline int DynDOLODGrassMode = 0;
-	inline int MaxFailures = 2;
+	inline int MaxFailures = 3;
 	inline bool FreezeCheck = true;
 	inline int FreezeTime = 90000;
 	inline bool Updating = false;

@@ -4,6 +4,17 @@
 
 namespace GrassControl::GidFileCache
 {
+	struct CacheWriteResult
+	{
+		// The cache file is the first stream written after its path is built
+		const void* stream = nullptr;
+		std::uint64_t position = 0;
+		std::uint64_t size = 0;
+		bool attempted = false;
+		bool failed = false;
+	};
+
+	inline thread_local CacheWriteResult cacheWrite;
 	inline bool cacheHelperInstalled = false;
 
 	// Use .cgid files and the PC instance layout
@@ -34,13 +45,20 @@ namespace GrassControl::Generation
 			std::string name;
 		};
 
+		enum class VisitResult
+		{
+			Moved,
+			Skipped,
+			Retry
+		};
+
 		void Prepare();
 		void BeginWorld();
 		static std::size_t Index(int x, int y);
 		bool IsPending(int x, int y) const;
 		void Clear(int x, int y, bool completed = false);
 		std::pair<int, int> NextCell() const;
-		bool VisitCell(int x, int y);
+		VisitResult VisitCell(int x, int y);
 		void Finish();
 		bool HasDone(const std::string& key) const;
 		void MarkDone(const std::string& key);

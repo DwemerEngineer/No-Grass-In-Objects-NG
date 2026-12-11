@@ -24,6 +24,11 @@ namespace GrassControl::GidFileCache
 
 namespace GrassControl::Generation
 {
+	static std::filesystem::path GrassFilePath(std::string_view world, int x, int y, std::string_view extension)
+	{
+		return Util::Files::GamePath(fmt::format("Data/Grass/{}x{:04}y{:04}.{}", world, x, y, extension));
+	}
+
 	static std::string WorldKey(std::string_view world)
 	{
 		return world.empty() ? std::string("ws") : fmt::format("ws_{}", world);
@@ -62,9 +67,16 @@ namespace GrassControl::Generation
 
 		while (pendingCount) {
 			const auto [x, y] = NextCell();
-			if (!VisitCell(x, y)) {
+			const auto result = VisitCell(x, y);
+
+			if (result == VisitResult::Skipped) {
 				Clear(x, y, true);
 				continue;
+			}
+
+			if (result == VisitResult::Retry) {
+				OnGrassDispatch();
+				return true;
 			}
 
 			const auto* tes = RE::TES::GetSingleton();
@@ -72,6 +84,7 @@ namespace GrassControl::Generation
 			stepStarted = std::chrono::steady_clock::now();
 			stepBuildMicroseconds = 0;
 			stepBuiltCells = 0;
+
 			return true;
 		}
 
@@ -138,13 +151,21 @@ namespace GrassControl::Generation
 		const bool resuming = !done.empty();
 		if (!resuming) {
 			const auto directory = Util::Files::GamePath(L"Data/Grass");
-			std::filesystem::create_directories(directory);
+			std::error_code dirError;
+			std::filesystem::create_directories(directory, dirError);
 
-			if (!Config::Updating) {
-				for (const auto& entry : std::filesystem::directory_iterator(directory)) {
-					const auto extension = entry.path().extension();
-					if (extension == ".dgid" || extension == ".cgid" || extension == ".fail")
-						std::filesystem::remove(entry.path());
+			if (!Config::Updating && !dirError) {
+				std::error_code itError;
+				for (std::filesystem::directory_iterator entry(directory, itError), end; !itError && entry != end; entry.increment(itError)) {
+
+					const auto extension = Util::StringHelpers::ToLower(entry->path().extension().string());
+					if (extension == ".dgid" || extension == ".cgid" || extension == ".fail") {
+						std::error_code removeError;
+						std::filesystem::remove(entry->path(), removeError);
+
+						if (removeError)
+							logger::warn("Failed to remove old cache file {}: {}", Util::Files::PathForLog(entry->path()), removeError.message());
+					}
 				}
 			}
 		}
@@ -294,7 +315,7 @@ namespace GrassControl::Generation
 		return best;
 	}
 
-	bool CacheGenerator::VisitCell(int x, int y)
+	CacheGenerator::VisitResult CacheGenerator::VisitCell(int x, int y)
 	{
 		auto& [world, name] = worlds.back();
 		RE::TESObjectCELL* cell = nullptr;
@@ -303,10 +324,10 @@ namespace GrassControl::Generation
 			cell = world->LoadCell(static_cast<std::int16_t>(x), static_cast<std::int16_t>(y));
 		}
 		const auto* coordinates = cell ? cell->GetCoordinates() : nullptr;
-		if (!coordinates || cell->IsDeleted())
-			return false;
+		if (cell && cell->IsDeleted())
+			return VisitResult::Skipped;
 
-		const auto failFile = Util::Files::GamePath(fmt::format("Data/Grass/{}x{:04}y{:04}.fail", name, x, y));
+		const auto failFile = GrassFilePath(name, x, y, "fail");
 		int fails = 1;
 		bool skip = false;
 
@@ -341,7 +362,12 @@ namespace GrassControl::Generation
 
 		if (skip) {
 			logger::info("{}({},{}) failed {} times; skipping", name, x, y, fails);
-			return false;
+			return VisitResult::Skipped;
+		}
+
+		if (!coordinates) {
+			logger::warn("Unable to load {}({}, {}), leaving the cell pending", name, x, y);
+			return VisitResult::Retry;
 		}
 
 		const double percent = totalCells ? static_cast<double>(doneCells) / totalCells * 100.0 : 100.0;
@@ -354,7 +380,7 @@ namespace GrassControl::Generation
 		positionAndRotation[1] = static_cast<float>(coordinates->cellY) * 4096.0f + 2048.0f;
 		RE::PositionPlayer(RE::PlayerCharacter::GetSingleton(), positionAndRotation.data(), positionAndRotation.data() + 4, cell);
 
-		return true;
+		return VisitResult::Moved;
 	}
 
 	void CacheGenerator::Finish()
@@ -385,15 +411,18 @@ namespace GrassControl::Generation
 
 	static void RunFreezeCheck()
 	{
+		if (Config::FreezeTime <= 0)
+			return;
+
+		const auto timeout = static_cast<std::uint64_t>(Config::FreezeTime);
 		while (runState == RunState::Running) {
 			const auto last = lastActivity.load();
 			const auto now = GetTickCount64();
-			if (now - last < static_cast<std::uint64_t>(Config::FreezeTime)) {
+			if (now - last < timeout) {
 				std::this_thread::sleep_for(std::chrono::seconds(1));
 				continue;
 			}
 
-			RE::DebugMessageBox("Grass generation appears to have frozen! Restart the game.");
 			Util::ReportAndFailTimed("Grass generation appears to have frozen! Restart the game.");
 		}
 	}
@@ -440,6 +469,41 @@ namespace GrassControl::Generation
 		awaitingDispatch = false;
 	}
 
+	static bool CacheComplete(RE::TESObjectCELL& cell, bool aborted)
+	{
+		const auto& write = GidFileCache::cacheWrite;
+		if (!write.attempted) {
+			// No cache file is expected for empty cells with loaded land
+			const auto* data = cell.extraList.GetByType<RE::ExtraCellGrassData>();
+			const auto* land = cell.GetLand();
+
+			return !aborted && ((data && !data->grassHandles.empty()) || !land || land->loadedData);
+		}
+
+		const auto* world = cell.GetRuntimeData().worldSpace;
+		const auto* coordinates = cell.GetCoordinates();
+		const auto path = GrassFilePath(world->editorID.c_str(), coordinates->cellX, coordinates->cellY, "cgid");
+
+		bool complete = !aborted && !write.failed && write.size != 0;
+		if (complete) {
+			// Check the file size after buffered writes are closed
+			std::ifstream cache(path, std::ios::binary | std::ios::ate);
+			complete = cache && cache.tellg() == static_cast<std::streamoff>(write.size);
+		}
+
+		if (complete)
+			return true;
+
+		logger::warn("Grass cache for {}({}, {}) was not written completely, leaving the cell pending", world->editorID.c_str(), coordinates->cellX, coordinates->cellY);
+		std::error_code error;
+		std::filesystem::remove(path, error);
+		if (error)
+			stl::report_and_fail(fmt::format("Cannot remove incomplete grass cache {}: {}", Util::Files::PathForLog(path), error.message()));
+
+		RE::BGSGrassManager::GetSingleton()->RemoveCellGrass(&cell);
+		return false;
+	}
+
 	void OnGrassCreated(RE::TESObjectCELL* cell, bool* abort, std::chrono::steady_clock::duration buildTime)
 	{
 		if (!patchesApplied)
@@ -448,15 +512,14 @@ namespace GrassControl::Generation
 		stepBuildMicroseconds += std::chrono::duration_cast<std::chrono::microseconds>(buildTime).count();
 		++stepBuiltCells;
 
-		// Start creates the generator before publishing RunState::Running
 		if (runState == RunState::Running) {
-			if (!*abort && cell) {
+			if (cell) {
 				const auto* world = cell->GetRuntimeData().worldSpace;
 				const auto* coordinates = cell->GetCoordinates();
-				if (world && coordinates) {
+				if (world && coordinates && CacheComplete(*cell, *abort)) {
 					generator->MarkCell(world->editorID.c_str(), coordinates->cellX, coordinates->cellY);
 					std::error_code error;
-					std::filesystem::remove(Util::Files::GamePath(fmt::format("Data/Grass/{}x{:04}y{:04}.fail", world->editorID.c_str(), coordinates->cellX, coordinates->cellY)), error);
+					std::filesystem::remove(GrassFilePath(world->editorID.c_str(), coordinates->cellX, coordinates->cellY, "fail"), error);
 				}
 			}
 		}

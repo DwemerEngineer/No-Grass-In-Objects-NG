@@ -147,6 +147,8 @@ namespace GrassControl
 					return;
 				}
 
+				const auto previousWrite = std::exchange(GidFileCache::cacheWrite, {});
+				const stl::scope_exit restoreWrite([&] { GidFileCache::cacheWrite = previousWrite; });
 				const auto started = std::chrono::steady_clock::now();
 				GrassPatchCreation::AddCell(manager, cell, abort, func.get());
 				if (Config::GeneratingCache)
@@ -183,7 +185,8 @@ namespace GrassControl
 					stl::write_thunk_call<ConsoleOpen>(RELOCATION_ID(50155, 51082).address() + REL::Relocate(0x142, 0x15C, 0x14F));
 			}
 
-			stl::write_thunk_call<AddCellGrassNow>(RELOCATION_ID(13148, 13288).address() + stl::relocate_runtime(0x905, 0xB29, 0x905, 0x9D9));
+			if (!Config::GeneratingCache)
+				stl::write_thunk_call<AddCellGrassNow>(RELOCATION_ID(13148, 13288).address() + stl::relocate_runtime(0x905, 0xB29, 0x905, 0x9D9));
 			stl::write_thunk_jump<AddCellGrassTaskRun>(RELOCATION_ID(13138, 13278).address() + 0xF);
 
 			if (Config::ExtendGrassDistance || Config::DynDOLODGrassMode == 2 || Config::GrassCliffs || Config::GeneratingCache)
@@ -794,6 +797,45 @@ namespace GrassControl
 
 	namespace Generation
 	{
+		struct LooseFileStream_DoWrite
+		{
+			static RE::BSResource::ErrorCode thunk(const RE::BSResource::Stream* a_this, const void* a_buffer, std::uint64_t a_toWrite, std::uint64_t& a_written)
+			{
+				const auto result = func(a_this, a_buffer, a_toWrite, a_written);
+				auto& write = GidFileCache::cacheWrite;
+				if (write.attempted && (!write.stream || write.stream == a_this)) {
+					write.stream = a_this;
+					write.position += a_written;
+					write.size = std::max(write.size, write.position);
+					write.failed |= result != RE::BSResource::ErrorCode::kNone || a_written != a_toWrite;
+				}
+
+				return result;
+			}
+
+			inline static REL::Relocation<decltype(thunk)> func;
+		};
+
+		// Seeks can rewrite earlier bytes, so the file ends at the furthest write
+		struct LooseFileStream_DoSeek
+		{
+			static RE::BSResource::ErrorCode thunk(const RE::BSResource::Stream* a_this, std::uint64_t a_toSeek, RE::BSResource::SeekMode a_mode, std::uint64_t& a_sought)
+			{
+				const auto result = func(a_this, a_toSeek, a_mode, a_sought);
+				auto& write = GidFileCache::cacheWrite;
+				if (write.attempted && write.stream == a_this) {
+					if (result == RE::BSResource::ErrorCode::kNone)
+						write.position = a_sought;
+					else
+						write.failed = true;
+				}
+
+				return result;
+			}
+
+			inline static REL::Relocation<decltype(thunk)> func;
+		};
+
 		struct GrassGridRadius
 		{
 			static int thunk() { return Generation::GetGrassGridRadius(); }
@@ -805,10 +847,12 @@ namespace GrassControl
 		{
 			static int thunk(char* buffer, std::size_t capacity, const char*, const char* world, int x, int y)
 			{
-				// Use newly cached files when cells become distant
+				if (Config::GeneratingCache)
+					GidFileCache::cacheWrite.attempted = true;
+
 				DistantGrass::gridState.cacheIndex.Insert(world, x, y);
 
-				// Delete and create with the same name to avoid appending to an old cache
+				// Replace existing cache files instead of appending
 				return func(buffer, capacity, "Grass\\%sx%04dy%04d.cgid", world, x, y);
 			}
 
@@ -849,8 +893,12 @@ namespace GrassControl
 
 			stl::write_thunk_call<PathFileNameSave>(RELOCATION_ID(15204, 15372).address() + stl::relocate_runtime(0x65A, 0x656, 0x65A, 0x666));
 
-			if (Config::GeneratingCache)
+			if (Config::GeneratingCache) {
+				REL::Relocation<std::uintptr_t> vtable{ RE::BSResource::LooseFileStream::VTABLE[REL::Relocate(0, 1, 0)] };
+				LooseFileStream_DoWrite::func = vtable.write_vfunc(0x7, LooseFileStream_DoWrite::thunk);
+				LooseFileStream_DoSeek::func = vtable.write_vfunc(0x8, LooseFileStream_DoSeek::thunk);
 				stl::write_thunk_call<GrassCountIncrement>(RELOCATION_ID(13190, 13335).address() + REL::Relocate(0xD40 - 0xC70, 0xD0, 0xD40 - 0xC70));
+			}
 		}
 
 		void ApplyPatches()
