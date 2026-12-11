@@ -3,7 +3,7 @@ message("Using toolchain file ${CMAKE_TOOLCHAIN_FILE}.")
 
 project(
   NGIO-NG
-  VERSION 2.3.3
+  VERSION 2.4.0
   LANGUAGES CXX
 )
 
