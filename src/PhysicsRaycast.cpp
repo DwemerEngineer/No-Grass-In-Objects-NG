@@ -662,12 +662,7 @@ namespace GrassControl
 			if (!cell || cell->IsInteriorCell() || cell->GetRuntimeData().worldSpace != tes->GetRuntimeData2().worldSpace)
 				continue;
 
-			bool queued = false;
-			{
-				RE::BSSpinLockGuard taskLock(cell->grassTaskLock);
-				queued = static_cast<bool>(GrassTasks::Get(cell));
-			}
-
+			const bool queued = static_cast<bool>(GrassTasks::Get(cell));
 			if (queued || !DistantGrass::QueueGrassPlacement(cell))
 				DeferCell(cell);
 		}

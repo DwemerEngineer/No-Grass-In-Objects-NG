@@ -424,12 +424,12 @@ namespace GrassControl
 		{
 			auto& trampoline = SKSE::GetTrampoline();
 
-			// Older flat runtimes leave cell-map readers unlocked while distant cell creation can grow the map
+			// SE and older AE cell-map readers need locking during distant cell creation
 			if (!REL::Module::IsVR() && !stl::is_ae_17()) {
 				stl::write_thunk_jump<WorldCellLookup>(RELOCATION_ID(13549, 30798).address());
 
 				if (REL::Module::IsAE())
-					stl::write_thunk_jump<WorldCellLookupAt>(RELOCATION_ID(13549, 13641).address());
+					stl::write_thunk_jump<WorldCellLookupAt>(REL::ID(13641).address());
 			}
 
 			REL::safe_write(RELOCATION_ID(38141, 39098).address(), REL::RET);
