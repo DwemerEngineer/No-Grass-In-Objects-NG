@@ -467,18 +467,40 @@ namespace GrassControl::CliffSurfaces
 		return { std::span(indices).subspan(offsets[tile], offsets[tile + 1] - offsets[tile]), wideTriangles };
 	}
 
-	bool Grid::SupportedAt(float x, float y, RE::TESLandTexture* texture, float low, float high) const
+	bool Grid::SupportedAt(float x, float y, RE::TESLandTexture* texture, float height, float drop, float distance) const
 	{
+		constexpr float MinWallHeight = 16.0f;
+		const SurfaceInfo* matching = nullptr;
+		const SurfaceInfo* cover = nullptr;
+		float matchingHeight = -std::numeric_limits<float>::infinity();
+		float coverHeight = matchingHeight;
+
 		for (const auto index : TrianglesAt(x, y) | std::views::join) {
 			const auto& triangle = triangles[index];
 			const auto& surface = surfaces[triangle.surface];
-			if (triangle.normal.z <= 0.0f || (!surface.solid && surface.texture != texture))
+			if (triangle.normal.z <= 0.0f || (!surface.opaque && surface.texture != texture))
 				continue;
 
-			if (const auto height = triangle.HeightAt(x, y); height && *height >= low && *height <= high)
-				return true;
+			const auto z = triangle.HeightAt(x, y);
+			if (!z || *z < height - drop || *z > height + drop)
+				continue;
+
+			if (surface.texture == texture) {
+				if (*z > matchingHeight) {
+					matching = &surface;
+					matchingHeight = *z;
+				}
+			} else if (*z > coverHeight) {
+				cover = &surface;
+				coverHeight = *z;
+			}
 		}
-		return false;
+
+		if (matching && (!cover || coverHeight - matchingHeight <= matching->overlap))
+			return true;
+
+		// Other shapes only support a blade as a steep wall beside it
+		return cover && cover->solid && coverHeight - height >= std::max(MinWallHeight, distance);
 	}
 
 	std::optional<Grid::Sample> Grid::SampleAt(float x, float y, RE::TESLandTexture* texture) const
@@ -544,7 +566,7 @@ namespace GrassControl::CliffSurfaces
 			const float dy = direction.y * distance;
 			// Measure drops from the supporting plane to allow continuous slopes
 			const float height = sample.position.z - (slopeX * dx + slopeY * dy);
-			return SupportedAt(sample.position.x + dx, sample.position.y + dy, texture, height - footing.drop, height + footing.drop);
+			return SupportedAt(sample.position.x + dx, sample.position.y + dy, texture, height, footing.drop, distance);
 		};
 
 		int misses = 0;

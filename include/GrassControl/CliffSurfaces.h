@@ -83,7 +83,8 @@ namespace GrassControl::CliffSurfaces
 		};
 
 		std::array<std::span<const std::uint32_t>, 2> TrianglesAt(float x, float y) const;
-		bool SupportedAt(float x, float y, RE::TESLandTexture* texture, float low, float high) const;
+		// Whether the matching surface, or a wall beside the blade, lies within drop of the expected height
+		bool SupportedAt(float x, float y, RE::TESLandTexture* texture, float height, float drop, float distance) const;
 		// Return outer misses, or nullopt if support is insufficient
 		std::optional<int> SupportMisses(const Sample& sample, const Footing& footing, RE::TESLandTexture* texture, int maxMisses = 1) const;
 
