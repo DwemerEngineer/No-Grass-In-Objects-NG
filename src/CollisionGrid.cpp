@@ -414,7 +414,7 @@ namespace GrassControl::CollisionGrid
 				}
 
 				if (index == neighborPlacements.size() / 2)
-					objects.push_back({ model, placement.base, modelToWorld });
+					objects.push_back({ model, placement.base, placement.reference, modelToWorld });
 			}
 		}
 

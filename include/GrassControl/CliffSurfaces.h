@@ -13,7 +13,8 @@ namespace GrassControl::CliffSurfaces
 		std::optional<RE::NiTransform> transform;
 		RE::TESLandTexture* texture = nullptr;
 		bool opaque = true;
-		RE::FormID object = 0;
+		RE::FormID base = 0;
+		RE::FormID reference = 0;
 		// Maximum overlay thickness that allows grass
 		float overlap = 0.0f;
 		// Opaque geometry that can support grass
@@ -36,7 +37,8 @@ namespace GrassControl::CliffSurfaces
 		{
 			RE::NiPoint3 position;
 			RE::NiPoint3 normal;
-			RE::FormID object = 0;
+			RE::FormID base = 0;
+			RE::FormID reference = 0;
 		};
 
 		struct Footing
@@ -61,7 +63,8 @@ namespace GrassControl::CliffSurfaces
 		struct SurfaceInfo
 		{
 			RE::TESLandTexture* texture = nullptr;
-			RE::FormID object = 0;
+			RE::FormID base = 0;
+			RE::FormID reference = 0;
 			float overlap = 0.0f;
 			bool opaque = true;
 			bool solid = true;
@@ -79,7 +82,7 @@ namespace GrassControl::CliffSurfaces
 			std::uint32_t surface;
 		};
 
-		std::span<const std::uint32_t> TileAt(float x, float y) const;
+		std::array<std::span<const std::uint32_t>, 2> TrianglesAt(float x, float y) const;
 		bool SupportedAt(float x, float y, RE::TESLandTexture* texture, float low, float high) const;
 		// Return outer misses, or nullopt if support is insufficient
 		std::optional<int> SupportMisses(const Sample& sample, const Footing& footing, RE::TESLandTexture* texture, int maxMisses = 1) const;
@@ -89,6 +92,7 @@ namespace GrassControl::CliffSurfaces
 		std::vector<Area> areas;
 		std::vector<std::uint32_t> offsets;
 		std::vector<std::uint32_t> indices;
+		std::vector<std::uint32_t> wideTriangles;
 		RE::NiPoint2 origin{};
 		float tileSize = 16.0f;
 		std::uint32_t columns = 0;

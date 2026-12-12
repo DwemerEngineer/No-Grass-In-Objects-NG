@@ -38,12 +38,13 @@ namespace GrassControl::ObjectHandler
 		return number;
 	}
 
-	// Accept one shape per field
-	static bool IsLegacyCliffEntry(std::span<const std::string> fields)
+	static bool HasCliffOverrides(std::span<const std::string> fields)
 	{
-		return std::ranges::any_of(fields | std::views::drop(1), [](const std::string& value) {
-			return !value.empty() && value != "NONE" && !IsSlopeCheckValue(value) && !ParseNumber(value);
-		});
+		if (fields.empty())
+			return false;
+		if (fields.front().contains(','))
+			return true;
+		return fields.size() > 1 && (fields[1].empty() || fields[1] == "NONE" || IsSlopeCheckValue(fields[1]));
 	}
 
 	static void AddCliffShapes(std::string_view field, std::unordered_set<std::string>& allowedShapes, std::unordered_set<std::string>& blockedShapes)
@@ -92,7 +93,7 @@ namespace GrassControl::ObjectHandler
 		}
 	}
 
-	static void AddCliffObjects(CSimpleIniA::TNamesDepend& values, std::unordered_map<RE::FormID, CliffObject>& cliffObjects)
+	static void AddCliffObjects(CSimpleIniA::TNamesDepend& values, std::unordered_map<RE::FormID, CliffObject>& cliffObjects, bool overrides)
 	{
 		for (const auto& key : values) {
 			std::vector<std::string> splitKey;
@@ -102,7 +103,7 @@ namespace GrassControl::ObjectHandler
 
 			CliffObject rule;
 
-			if (IsLegacyCliffEntry(splitKey)) {
+			if (!overrides && !HasCliffOverrides(splitKey)) {
 				for (const auto& field : splitKey)
 					AddCliffShapes(field, rule.allowedShapes, rule.blockedShapes);
 			} else if (splitKey.size() > 5) {
@@ -178,7 +179,7 @@ namespace GrassControl::ObjectHandler
 
 				if (type == "CliffObjects") {
 					logger::info("{} grass objects found", values.size());
-					AddCliffObjects(values, cliffObjects);
+					AddCliffObjects(values, cliffObjects, name == "CliffObjects|Overrides");
 				} else {
 					logger::info("{} ignored triShapes found", values.size());
 					AddPartIgnoredObjects(values, partIgnoredObjects);

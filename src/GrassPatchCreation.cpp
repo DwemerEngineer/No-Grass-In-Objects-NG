@@ -816,9 +816,9 @@ namespace GrassControl
 			Dispatch();
 	}
 
-	void GrassPatchCreation::QueueCliff(const CliffBatch& batch, std::uint32_t first, std::uint32_t end)
+	void GrassPatchCreation::QueueCliff(const CliffBatch& batch, std::size_t first, std::size_t end)
 	{
-		const auto candidates = static_cast<std::size_t>(end - first);
+		const auto candidates = end - first;
 		auto& patch = NextPatch(candidates);
 		patch.cliff = &batch;
 		patch.shape = batch.shape;
@@ -1111,7 +1111,7 @@ namespace GrassControl
 
 		if (!allowWorldLookup) {
 			patch.created = 0;
-			patch.resumeIndex = patch.firstCandidate;
+			patch.resumeIndex = static_cast<std::uint32_t>(patch.firstCandidate);
 			patch.resumeRandomDraws = 0;
 		}
 
@@ -1258,7 +1258,7 @@ namespace GrassControl
 			work->shared.arena.execute([&] {
 				oneapi::tbb::parallel_for(
 					std::size_t{ 0 }, patchCount, [&](std::size_t i) {
-						if (*abort || (Config::RayCast && !PhysicsRaycast::EnsureThreadMemory()))
+						if (*abort || ((Config::RayCast || patches[i].cliff) && !PhysicsRaycast::EnsureThreadMemory()))
 							return;
 
 						const auto before = PhysicsRaycast::UnavailableQueries();
@@ -1282,6 +1282,8 @@ namespace GrassControl
 	void GrassPatchCreation::Filter(Patch& patch)
 	{
 		const bool onCliff = patch.cliff != nullptr;
+		auto* land = patch.params.land;
+		auto* collisionCell = onCliff ? cell : land ? land->GetSaveParentCell() : nullptr;
 		std::uint32_t accepted = 0;
 		for (std::uint32_t i = 0; i < patch.created && !*abort; ++i) {
 			const auto& candidate = patch.candidates[i];
@@ -1289,9 +1291,9 @@ namespace GrassControl
 				continue;
 
 			bool canPlace = true;
-			if (Config::RayCast) {
+			if (Config::RayCast || onCliff) {
 				try {
-					canPlace = settings->CanPlaceGrass(patch.params.land, candidate.position.x, candidate.position.y, candidate.position.z, &patch.grass, onCliff);
+					canPlace = settings->CanPlaceGrass(collisionCell, candidate.position.x, candidate.position.y, candidate.position.z, &patch.grass, onCliff);
 				} catch (const std::bad_alloc&) {
 					PhysicsRaycast::GetSingleton().ReportAllocationFailure();
 				}
@@ -1571,17 +1573,16 @@ namespace GrassControl
 			return;
 
 		const auto perSide = static_cast<std::uint32_t>(std::max(1, static_cast<int>(CliffSurfaces::Grid::PatchSize / spacing)));
+		const auto perPatch = static_cast<std::size_t>(perSide) * perSide;
+		if (area.patches.size() > std::numeric_limits<std::size_t>::max() / perPatch)
+			return;
+		const auto total = area.patches.size() * perPatch;
 		const float step = CliffSurfaces::Grid::PatchSize / static_cast<float>(perSide);
 		const auto prepared = PrepareShape(manager, param, step, UseCentredShapes(manager));
 		if (!prepared.shape)
 			return;
 
 		const stl::scope_exit finish([&] { prepared.shape->DoneAddingInstances(prepared.handle->instanceGroupIndicies); });
-		// Stop workers before destroying the batch referenced by queued patches
-		const stl::scope_exit cancel([&] {
-			if (patchCount)
-				CancelWork();
-		});
 
 		const auto* coordinates = cell->GetCoordinates();
 		const auto [minSlope, maxSlope] = SlopeLimits(grass.GetMinSlopeDegrees(), grass.GetMaxSlopeDegrees());
@@ -1589,9 +1590,16 @@ namespace GrassControl
 		const float baseReach = std::max({ 16.0f, std::abs(static_cast<float>(bounds.boundMax.x - bounds.boundMin.x)) * 0.5f, std::abs(static_cast<float>(bounds.boundMax.y - bounds.boundMin.y)) * 0.5f });
 		const CliffBatch batch{ &surfaces, &area, prepared.shape, param, prepared.origin, coordinates->cellX, coordinates->cellY, seed, perSide, step, chance, baseReach, minSlope, maxSlope };
 
-		const auto total = static_cast<std::uint32_t>(area.patches.size()) * perSide * perSide;
-		for (std::uint32_t first = 0; first < total && !*abort; first += SmoothPatchCandidates)
-			QueueCliff(batch, first, std::min(first + SmoothPatchCandidates, total));
+		// Stop workers before destroying the batch referenced by queued patches
+		const stl::scope_exit cancel([&] {
+			if (patchCount)
+				CancelWork();
+		});
+		for (std::size_t first = 0; first < total && !*abort;) {
+			const auto end = first + std::min<std::size_t>(SmoothPatchCandidates, total - first);
+			QueueCliff(batch, first, end);
+			first = end;
+		}
 
 		// Commit before the shape finishes adding instances
 		Flush();
@@ -1621,7 +1629,7 @@ namespace GrassControl
 			if (!sample)
 				continue;
 
-			const auto ruleIt = settings->cliffObjects.find(sample->object);
+			const auto ruleIt = settings->cliffObjects.find(sample->base);
 			const auto& rule = ruleIt != settings->cliffObjects.end() ? ruleIt->second : defaults;
 			const CliffSurfaces::Grid::Footing footing{ batch.baseReach * rule.edgeReach, rule.edgeDrop, rule.slopeCheck ? patch.minSlope : -inf, rule.slopeCheck ? patch.maxSlope : inf };
 			sample = batch.surfaces->Settle(*sample, center, batch.step, area.texture, footing);

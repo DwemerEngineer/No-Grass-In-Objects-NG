@@ -20,6 +20,7 @@ namespace GrassControl::CollisionGrid
 	{
 		std::shared_ptr<const Model> model;
 		RE::FormID base = 0;
+		RE::FormID reference = 0;
 		RE::NiTransform transform;
 	};
 

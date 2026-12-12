@@ -113,7 +113,8 @@ namespace GrassControl::CollisionGrid
 				if (!mesh)
 					return true;
 
-				capturedVertexCount += mesh->vertices.size();
+				if (!shader)
+					capturedVertexCount += mesh->vertices.size();
 				shapes.shapes.push_back({ object.name.c_str(), mesh });
 
 				if (shader) {

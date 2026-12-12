@@ -156,7 +156,7 @@ namespace GrassControl::CliffSurfaces
 	}
 
 	static void AddSurface(std::vector<Surface>& surfaces, const CliffObject* rule, std::string_view shape, std::string_view root, std::string_view texture, bool solid,
-		std::shared_ptr<const SceneGeometry::TriangleMesh> mesh, std::optional<RE::NiTransform> transform, RE::FormID object)
+		std::shared_ptr<const SceneGeometry::TriangleMesh> mesh, std::optional<RE::NiTransform> transform, RE::FormID base, RE::FormID reference)
 	{
 		if (!mesh || mesh->indices.empty())
 			return;
@@ -166,10 +166,10 @@ namespace GrassControl::CliffSurfaces
 		const bool opaque = !allowed || solid;
 		auto* landTexture = allowed && !texture.empty() ? LandTextureFor(texture) : nullptr;
 		if (landTexture || opaque)
-			surfaces.push_back({ std::move(mesh), transform, landTexture, opaque, object, rule ? rule->shapeOverlap : 0.0f, solid });
+			surfaces.push_back({ std::move(mesh), transform, landTexture, opaque, base, reference, rule ? rule->shapeOverlap : 0.0f, solid });
 	}
 
-	static void CollectShapes(RE::NiAVObject* root, RE::FormID formID, const CliffObject* rule, std::vector<Surface>& surfaces)
+	static void CollectShapes(RE::NiAVObject* root, RE::FormID base, RE::FormID reference, const CliffObject* rule, std::vector<Surface>& surfaces)
 	{
 		const std::string_view rootName = root->name.c_str();
 		SceneGeometry::VisitScene(root, MaxNodesPerCliff, true, [&](RE::NiAVObject& object, const RE::NiTransform&) {
@@ -182,7 +182,7 @@ namespace GrassControl::CliffSurfaces
 			const auto* alpha = geometry->GetGeometryRuntimeData().alphaProperty.get();
 			const bool solid = !alpha || !alpha->GetAlphaTesting();
 			auto mesh = SceneGeometry::CaptureMesh(*geometry->AsTriShape(), geometry->world);
-			AddSurface(surfaces, rule, geometry->name.c_str(), rootName, texture ? texture : "", solid, std::move(mesh), std::nullopt, formID);
+			AddSurface(surfaces, rule, geometry->name.c_str(), rootName, texture ? texture : "", solid, std::move(mesh), std::nullopt, base, reference);
 			return true;
 		});
 	}
@@ -247,7 +247,7 @@ namespace GrassControl::CliffSurfaces
 					continue;
 
 				const auto formID = base->GetFormID();
-				CollectShapes(root.get(), formID, CliffRule(settings, formID), surfaces);
+				CollectShapes(root.get(), formID, reference->GetFormID(), CliffRule(settings, formID), surfaces);
 			}
 		}
 
@@ -279,7 +279,7 @@ namespace GrassControl::CliffSurfaces
 
 			for (const auto& surface : object.model->Surfaces()) {
 				const auto texture = AlternateTexturePath(swap, surface.index, surface.texture);
-				AddSurface(surfaces, rule, surface.shape, root, texture, surface.solid, surface.mesh, object.transform, object.base);
+				AddSurface(surfaces, rule, surface.shape, root, texture, surface.solid, surface.mesh, object.transform, object.base, object.reference);
 			}
 		}
 
@@ -302,16 +302,20 @@ namespace GrassControl::CliffSurfaces
 		if (std::ranges::none_of(source, [](const Surface& surface) { return surface.texture != nullptr; }))
 			return;
 
-		constexpr std::uint64_t MaxTiles = 65536;
+		constexpr std::uint32_t MaxTiles = 65536;
+		constexpr std::uint32_t MaxTileEntries = 1 << 20;
+		constexpr std::uint32_t MaxTilesPerTriangle = 256;
+		constexpr float WorldLimit = 32768.0f * CollisionGrid::CellGeometry::CellSize;
 		const float inf = std::numeric_limits<float>::infinity();
 		RE::NiPoint2 min{ inf, inf }, max{ -inf, -inf };
 		std::unordered_map<RE::TESLandTexture*, std::size_t> areaByTexture;
+		std::vector<std::unordered_set<std::uint64_t>> patchKeys;
 		std::vector<RE::NiPoint3> transformed;
 		surfaces.reserve(source.size());
 
 		for (std::uint32_t surfaceIndex = 0; surfaceIndex < source.size(); ++surfaceIndex) {
 			const auto& surface = source[surfaceIndex];
-			surfaces.push_back({ surface.texture, surface.object, surface.overlap, surface.opaque, surface.solid });
+			surfaces.push_back({ surface.texture, surface.base, surface.reference, surface.overlap, surface.opaque, surface.solid });
 
 			const std::vector<RE::NiPoint3>* vertices = &surface.mesh->vertices;
 			if (surface.transform) {
@@ -326,8 +330,10 @@ namespace GrassControl::CliffSurfaces
 			if (surface.texture) {
 				const auto [entry, inserted] = areaByTexture.try_emplace(surface.texture, areaIndex);
 				areaIndex = entry->second;
-				if (inserted)
+				if (inserted) {
 					areas.push_back({ surface.texture, {} });
+					patchKeys.emplace_back();
+				}
 			}
 
 			const auto& meshIndices = surface.mesh->indices;
@@ -344,7 +350,7 @@ namespace GrassControl::CliffSurfaces
 				const float inverseDet = 1.0f / normal.z;
 				normal /= length;
 				const auto [lower, upper] = Footprint(point, u, v);
-				if (!std::isfinite(lower.x) || !std::isfinite(lower.y) || !std::isfinite(upper.x) || !std::isfinite(upper.y) || !std::isfinite(inverseDet))
+				if (!(lower.x >= -WorldLimit && lower.y >= -WorldLimit && upper.x <= WorldLimit && upper.y <= WorldLimit) || !std::isfinite(inverseDet))
 					continue;
 
 				triangles.push_back({ point, u, v, normal, inverseDet, surfaceIndex });
@@ -354,9 +360,19 @@ namespace GrassControl::CliffSurfaces
 				max.y = std::max(max.y, upper.y);
 
 				if (surface.texture && normal.z > 0.0f) {
-					for (float x = std::floor(lower.x / PatchSize) * PatchSize; x <= upper.x; x += PatchSize) {
-						for (float y = std::floor(lower.y / PatchSize) * PatchSize; y <= upper.y; y += PatchSize)
-							areas[areaIndex].patches.push_back({ x, y });
+					const int firstX = static_cast<int>(std::floor(lower.x / PatchSize));
+					const int firstY = static_cast<int>(std::floor(lower.y / PatchSize));
+					const int lastX = static_cast<int>(std::floor(upper.x / PatchSize));
+					const int lastY = static_cast<int>(std::floor(upper.y / PatchSize));
+					// Keep oversized faces as blockers without enumerating their grass patches
+					if (static_cast<std::uint64_t>(lastX - firstX + 1) * (lastY - firstY + 1) > MaxTiles)
+						continue;
+
+					for (int x = firstX; x <= lastX; ++x) {
+						for (int y = firstY; y <= lastY; ++y) {
+							if (patchKeys[areaIndex].insert(Util::PackCellKey64(x, y)).second)
+								areas[areaIndex].patches.push_back({ x * PatchSize, y * PatchSize });
+						}
 					}
 				}
 			}
@@ -379,32 +395,52 @@ namespace GrassControl::CliffSurfaces
 		}
 
 		offsets.resize(static_cast<std::size_t>(columns) * rows + 1);
-		const auto visitTiles = [&](const Triangle& triangle, const auto& visit) {
+		const auto tileBounds = [&](const Triangle& triangle) {
 			const auto [lower, upper] = Footprint(triangle.point, triangle.u, triangle.v);
-			const auto firstX = static_cast<std::uint32_t>((lower.x - origin.x) / tileSize);
-			const auto firstY = static_cast<std::uint32_t>((lower.y - origin.y) / tileSize);
-			const auto lastX = static_cast<std::uint32_t>((upper.x - origin.x) / tileSize);
-			const auto lastY = static_cast<std::uint32_t>((upper.y - origin.y) / tileSize);
+			return std::array{
+				static_cast<std::uint32_t>((lower.x - origin.x) / tileSize),
+				static_cast<std::uint32_t>((lower.y - origin.y) / tileSize),
+				static_cast<std::uint32_t>((upper.x - origin.x) / tileSize),
+				static_cast<std::uint32_t>((upper.y - origin.y) / tileSize)
+			};
+		};
+		const auto visitTiles = [&](const auto& bounds, const auto& visit) {
+			const auto [firstX, firstY, lastX, lastY] = bounds;
 			for (auto y = firstY; y <= lastY; ++y) {
 				for (auto x = firstX; x <= lastX; ++x)
 					visit(y * columns + x);
 			}
 		};
 
-		for (const auto& triangle : triangles)
-			visitTiles(triangle, [&](auto tile) { ++offsets[tile + 1]; });
+		std::uint32_t entries = 0;
+		for (std::uint32_t i = 0; i < triangles.size(); ++i) {
+			const auto bounds = tileBounds(triangles[i]);
+			const auto [firstX, firstY, lastX, lastY] = bounds;
+			const auto count = (lastX - firstX + 1) * (lastY - firstY + 1);
+			// Store wide triangles once to bound tile storage
+			if (count > MaxTilesPerTriangle || count > MaxTileEntries - entries) {
+				wideTriangles.push_back(i);
+				continue;
+			}
+			entries += count;
+			visitTiles(bounds, [&](auto tile) { ++offsets[tile + 1]; });
+		}
 		std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
 
-		indices.resize(offsets.back());
+		indices.resize(entries);
 		auto cursor = offsets;
-		for (std::uint32_t i = 0; i < triangles.size(); ++i)
-			visitTiles(triangles[i], [&](auto tile) { indices[cursor[tile]++] = i; });
+		auto wide = wideTriangles.begin();
+		for (std::uint32_t i = 0; i < triangles.size(); ++i) {
+			if (wide != wideTriangles.end() && *wide == i) {
+				++wide;
+				continue;
+			}
+			visitTiles(tileBounds(triangles[i]), [&](auto tile) { indices[cursor[tile]++] = i; });
+		}
 
 		for (auto& area : areas) {
 			const auto position = [](const RE::NiPoint2& point) { return std::tie(point.x, point.y); };
 			std::ranges::sort(area.patches, {}, position);
-			const auto duplicates = std::ranges::unique(area.patches, {}, position);
-			area.patches.erase(duplicates.begin(), duplicates.end());
 		}
 	}
 
@@ -420,7 +456,7 @@ namespace GrassControl::CliffSurfaces
 		return point.z + alongU * u.z + alongV * v.z;
 	}
 
-	std::span<const std::uint32_t> Grid::TileAt(float x, float y) const
+	std::array<std::span<const std::uint32_t>, 2> Grid::TrianglesAt(float x, float y) const
 	{
 		const float column = (x - origin.x) / tileSize;
 		const float row = (y - origin.y) / tileSize;
@@ -428,12 +464,12 @@ namespace GrassControl::CliffSurfaces
 			return {};
 
 		const auto tile = static_cast<std::uint32_t>(row) * columns + static_cast<std::uint32_t>(column);
-		return { indices.data() + offsets[tile], offsets[tile + 1] - offsets[tile] };
+		return { std::span(indices).subspan(offsets[tile], offsets[tile + 1] - offsets[tile]), wideTriangles };
 	}
 
 	bool Grid::SupportedAt(float x, float y, RE::TESLandTexture* texture, float low, float high) const
 	{
-		for (const auto index : TileAt(x, y)) {
+		for (const auto index : TrianglesAt(x, y) | std::views::join) {
 			const auto& triangle = triangles[index];
 			const auto& surface = surfaces[triangle.surface];
 			if (triangle.normal.z <= 0.0f || (!surface.solid && surface.texture != texture))
@@ -452,7 +488,7 @@ namespace GrassControl::CliffSurfaces
 		float topmostHeight = -std::numeric_limits<float>::infinity();
 		float matchingHeight = topmostHeight;
 
-		for (const auto index : TileAt(x, y)) {
+		for (const auto index : TrianglesAt(x, y) | std::views::join) {
 			const auto& triangle = triangles[index];
 			const auto& surface = surfaces[triangle.surface];
 			// Transparent shapes only cover matching textures
@@ -486,7 +522,7 @@ namespace GrassControl::CliffSurfaces
 		if (surface.texture != texture)
 			return std::nullopt;
 
-		return Sample{ { x, y, topmostHeight }, topmost->normal, surface.object };
+		return Sample{ { x, y, topmostHeight }, topmost->normal, surface.base, surface.reference };
 	}
 
 	std::optional<int> Grid::SupportMisses(const Sample& sample, const Footing& footing, RE::TESLandTexture* texture, int maxMisses) const
@@ -544,7 +580,7 @@ namespace GrassControl::CliffSurfaces
 
 		for (const auto& offset : offsets) {
 			auto next = SampleAt(center.x + offset.x * step, center.y + offset.y * step, texture);
-			if (!next || next->object != sample.object || std::abs(next->position.z - sample.position.z) > footing.drop || !footing.Allows(next->normal))
+			if (!next || next->reference != sample.reference || std::abs(next->position.z - sample.position.z) > footing.drop || !footing.Allows(next->normal))
 				continue;
 
 			const auto nextMisses = SupportMisses(*next, footing, texture, misses ? *misses - 1 : 1);

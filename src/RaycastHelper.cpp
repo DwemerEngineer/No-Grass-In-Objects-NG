@@ -76,38 +76,46 @@ namespace GrassControl
 		return !rule || PhysicsRaycast::GetSingleton().IsCliffShapeAllowed(hit, point, *rule);
 	}
 
-	bool RaycastHelper::CanPlaceGrass(RE::TESObjectLAND* land, float x, float y, float z, RE::GrassParam* param, bool ignoreCliffs) const
+	bool RaycastHelper::CanPlaceGrass(RE::TESObjectCELL* cell, float x, float y, float z, RE::GrassParam* param, bool onCliff) const
 	{
-		if (IsExempt(land, x, y, z, param))
+		if (!Valid || !cell || cell->IsInteriorCell() || !PhysicsRaycast::ValidPoint(x, y, z))
 			return true;
 
-		auto* cell = land->GetSaveParentCell();
+		const bool filterGrass = Config::RayCast && !(param && Grasses && Grasses->Contains(param->grassFormID));
+		if (!filterGrass && !onCliff)
+			return true;
+
 		auto& physics = PhysicsRaycast::GetSingleton();
 		// Cliff grass starts above its own surface to avoid self-hits
-		const float lift = ignoreCliffs ? RayDepth + 1.0f : 0.0f;
+		const float lift = onCliff ? RayDepth + 1.0f : 0.0f;
 		const glm::vec4 begin(x, y, z + lift - RayDepth, 0), end(x, y, z + lift + RayHeight, 0);
 
-		const auto result = Mode >= 1 ? physics.CastVolume(begin, end, cell, param, *this, ignoreCliffs) : physics.CastRay(begin, end, cell, *this, ignoreCliffs);
-		if (result.status != PhysicsRaycast::QueryStatus::Success)
-			return true;
+		const auto clear = [&](bool volume) {
+			const auto result = volume ? physics.CastVolume(begin, end, cell, param, *this, onCliff) : physics.CastRay(begin, end, cell, *this, onCliff);
+			if (result.status != PhysicsRaycast::QueryStatus::Success)
+				return true;
 
-		for (const auto& hit : result.hits) {
-			// Use the blade position when matching cliff shapes
-			if (ignoreCliffs && IsCliffAt(hit, { x, y, z }))
-				continue;
-
-			const auto at = Mode >= 1 ? glm::vec4(x, y, z, 0) : begin + (end - begin) * hit.hitFraction;
-			const RE::NiPoint3 point{ at.x, at.y, at.z };
-
-			if (const auto rule = partIgnoredObjects.find(hit.formID); rule != partIgnoredObjects.end()) {
-				const auto names = physics.GetShapeNames(hit, point);
-				if (names && SceneGeometry::MatchesShape(names->shape, names->root, rule->second.ignoredShapes))
+			for (const auto& hit : result.hits) {
+				const auto at = volume ? glm::vec4(x, y, z, 0) : begin + (end - begin) * hit.hitFraction;
+				const RE::NiPoint3 point{ at.x, at.y, at.z };
+				if (onCliff && IsCliffAt(hit, point))
 					continue;
+
+				if (const auto rule = partIgnoredObjects.find(hit.formID); rule != partIgnoredObjects.end()) {
+					const auto names = physics.GetShapeNames(hit, point);
+					if (names && SceneGeometry::MatchesShape(names->shape, names->root, rule->second.ignoredShapes))
+						continue;
+				}
+
+				return false;
 			}
 
-			return false;
-		}
+			return true;
+		};
 
-		return true;
+		if (onCliff && !clear(false))
+			return false;
+
+		return !filterGrass || (onCliff && Mode == 0) || clear(Mode >= 1);
 	}
 }

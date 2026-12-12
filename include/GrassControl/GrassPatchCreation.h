@@ -177,8 +177,8 @@ namespace GrassControl
 			std::vector<std::uint16_t> instances;
 			std::vector<Candidate> candidates;
 			std::uint32_t sideCount;
-			std::uint32_t firstCandidate = 0;
-			std::uint32_t endCandidate = 0;
+			std::size_t firstCandidate = 0;
+			std::size_t endCandidate = 0;
 			std::uint32_t seed;
 			std::uint32_t created = 0;
 			bool needsWorldLookup = false;
@@ -238,7 +238,7 @@ namespace GrassControl
 		bool GenerateSmoothCell();
 
 		void AddCliffGrassType(RE::BGSGrassManager* manager, RE::TESGrass& grass, std::uint32_t seed, const CliffSurfaces::Grid& surfaces, const CliffSurfaces::Grid::Area& area);
-		void QueueCliff(const CliffBatch& batch, std::uint32_t first, std::uint32_t end);
+		void QueueCliff(const CliffBatch& batch, std::size_t first, std::size_t end);
 		void GenerateCliff(Patch& patch) const noexcept;
 		float LandShade(float x, float y, float roll, float colorRange) const;
 

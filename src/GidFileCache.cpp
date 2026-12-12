@@ -163,6 +163,8 @@ namespace GrassControl::Generation
 						std::error_code removeError;
 						std::filesystem::remove(entry->path(), removeError);
 
+						if (removeError && extension == ".fail")
+							Util::ReportAndFailTimed(fmt::format("Cannot remove old grass failure record {}: {}", Util::Files::PathForLog(entry->path()), removeError.message()));
 						if (removeError)
 							logger::warn("Failed to remove old cache file {}: {}", Util::Files::PathForLog(entry->path()), removeError.message());
 					}

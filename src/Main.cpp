@@ -201,8 +201,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 
 	logger::info("Game version : {}", a_skse->RuntimeVersion().string());
 
-	std::error_code helperError;
-	if (std::filesystem::is_regular_file(GrassControl::Util::Files::GamePath(L"Data/SKSE/Plugins/GrassCacheHelperNG.dll"), helperError)) {
+	if (LoadLibraryW(GrassControl::Util::Files::GamePath(L"Data/SKSE/Plugins/GrassCacheHelperNG.dll").c_str())) {
 		GrassControl::GidFileCache::cacheHelperInstalled = true;
 		logger::info("Grass Cache Helper NG detected.");
 	}

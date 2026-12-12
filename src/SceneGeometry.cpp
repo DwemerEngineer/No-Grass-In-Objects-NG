@@ -186,7 +186,7 @@ namespace GrassControl::SceneGeometry
 		       type == RE::BSGeometry::Type::kSubIndexTriShape;
 	}
 
-	std::shared_ptr<const TriangleMesh> CaptureMesh(RE::BSTriShape& shape, const RE::NiTransform& transform, std::size_t vertexStep)
+	static std::shared_ptr<const TriangleMesh> CaptureMesh(RE::BSTriShape& shape, const RE::NiTransform& transform, std::size_t vertexStep, std::size_t vertexLimit, bool& budgetExceeded)
 	{
 		vertexStep = std::max<std::size_t>(vertexStep, 1);
 
@@ -201,6 +201,10 @@ namespace GrassControl::SceneGeometry
 		const auto& counts = shape.GetTrishapeRuntimeData();
 		if (stride < sizeof(RE::NiPoint3) || stride > 1024 || offset > stride - sizeof(RE::NiPoint3) || !counts.vertexCount)
 			return nullptr;
+		if (counts.vertexCount > vertexLimit) {
+			budgetExceeded = true;
+			return nullptr;
+		}
 
 		auto mesh = std::make_shared<TriangleMesh>();
 		mesh->vertices.reserve((counts.vertexCount + vertexStep - 1) / vertexStep);
@@ -229,6 +233,12 @@ namespace GrassControl::SceneGeometry
 		return mesh;
 	}
 
+	std::shared_ptr<const TriangleMesh> CaptureMesh(RE::BSTriShape& shape, const RE::NiTransform& transform, std::size_t vertexStep)
+	{
+		bool budgetExceeded = false;
+		return CaptureMesh(shape, transform, vertexStep, std::numeric_limits<std::size_t>::max(), budgetExceeded);
+	}
+
 	std::optional<ShapeSnapshot> CaptureShapes(RE::NiAVObject* root)
 	{
 		if (!root)
@@ -246,11 +256,11 @@ namespace GrassControl::SceneGeometry
 			if (!bsShape)
 				return true;
 
-			const auto remaining = MaxSceneVertices - totalVertices;
-			if (static_cast<std::size_t>(bsShape->GetTrishapeRuntimeData().vertexCount) > remaining)
+			bool budgetExceeded = false;
+			auto mesh = CaptureMesh(*bsShape, transform, 1, MaxSceneVertices - totalVertices, budgetExceeded);
+			if (budgetExceeded)
 				return false;
-
-			if (auto mesh = CaptureMesh(*bsShape, transform); mesh && !mesh->vertices.empty()) {
+			if (mesh) {
 				totalVertices += mesh->vertices.size();
 				snapshot.shapes.push_back({ object.name.c_str(), std::move(mesh) });
 			}
