@@ -15,6 +15,7 @@ namespace GrassControl
 {
 	class RaycastHelper;
 	struct CliffObject;
+	struct PartIgnoredObject;
 
 	class PhysicsRaycast final
 	{
@@ -44,12 +45,7 @@ namespace GrassControl
 			std::vector<HitResult> hits;
 			const char* unavailableReason = "no cell";
 			std::shared_ptr<const CollisionGrid::CellGeometry> geometry;
-		};
-
-		struct ShapeNames
-		{
-			std::string shape;
-			std::string root;
+			float capsuleRadius = 0.0f;
 		};
 
 		static PhysicsRaycast& GetSingleton()
@@ -67,7 +63,7 @@ namespace GrassControl
 
 		RayResult CastVolume(const glm::vec4& start, const glm::vec4& end, RE::TESObjectCELL* cell, RE::GrassParam* param, const RaycastHelper& settings, bool ignoreCliff = false);
 
-		std::optional<ShapeNames> GetShapeNames(const HitResult& hit, RE::NiPoint3 position);
+		bool IsIgnoredShapeHit(const HitResult& hit, RE::NiPoint3 position, RE::NiPoint3 start, RE::NiPoint3 end, const PartIgnoredObject& rule, float radius);
 
 		bool IsCliffShapeAllowed(const HitResult& hit, RE::NiPoint3 position, const CliffObject& rule);
 

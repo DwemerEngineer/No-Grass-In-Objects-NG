@@ -228,6 +228,7 @@ namespace GrassControl
 	{
 		const RE::NiPoint3 from{ start.x, start.y, start.z }, to{ end.x, end.y, end.z };
 		std::vector<CollisionGrid::Hit> found;
+		RayResult result{ QueryStatus::Success, {} };
 		bool cast = false;
 
 		if (volumeQuery) {
@@ -236,6 +237,7 @@ namespace GrassControl
 				return { QueryStatus::InvalidInput, {} };
 			}
 
+			result.capsuleRadius = settings.Mode == 1 ? size.radius : 0.0f;
 			cast = settings.Mode == 1 ? geometry->CastVolume(from, to, size.radius, 0.0f, settings.RaycastMask, found) : geometry->CastVolume(from, to, size.halfWidthX, size.halfWidthY, settings.RaycastMask, found);
 		} else {
 			cast = geometry->CastRay(from, to, settings.RaycastMask, found);
@@ -243,8 +245,6 @@ namespace GrassControl
 
 		if (!cast)
 			return { QueryStatus::Unavailable, {}, "no Havok memory router or heap on worker" };
-
-		RayResult result{ QueryStatus::Success, {} };
 
 		for (const auto& entry : found) {
 			HitResult hit{};
@@ -327,7 +327,9 @@ namespace GrassControl
 			if (collector.invalid)
 				return { QueryStatus::Failed, {} };
 
-			return { QueryStatus::Success, std::move(collector.hits) };
+			RayResult result{ QueryStatus::Success, std::move(collector.hits) };
+			result.capsuleRadius = settings.Mode == 1 ? radius : 0.0f;
+			return result;
 		}
 
 		RayCollector collector(settings, ignoreCliff);
@@ -720,15 +722,18 @@ namespace GrassControl
 			RE::DebugMessageBox("NGIO could not complete repeated physics queries. Grass placement used its fallback behavior. See the NGIO log for the affected cell and query status.");
 	}
 
-	std::optional<PhysicsRaycast::ShapeNames> PhysicsRaycast::GetShapeNames(const HitResult& hit, RE::NiPoint3 position)
+	bool PhysicsRaycast::IsIgnoredShapeHit(const HitResult& hit, RE::NiPoint3 position, RE::NiPoint3 start, RE::NiPoint3 end, const PartIgnoredObject& rule, float radius)
 	{
 		float scale = 1.0f;
 		const auto snapshot = GetShapeSnapshot(hit, position, scale);
-		if (snapshot) {
-			if (const auto* shape = SceneGeometry::ClosestShape(*snapshot, position))
-				return ShapeNames{ shape->name, snapshot->root };
+		if (!snapshot)
+			return false;
+
+		if (hit.instance) {
+			start = hit.instance->toModel * start;
+			end = hit.instance->toModel * end;
 		}
-		return std::nullopt;
+		return SceneGeometry::IsIgnoredShapeHit(*snapshot, position, start, end, rule.ignoredShapes, radius * scale);
 	}
 
 	bool PhysicsRaycast::IsCliffShapeAllowed(const HitResult& hit, RE::NiPoint3 position, const CliffObject& rule)

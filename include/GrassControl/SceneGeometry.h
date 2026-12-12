@@ -65,6 +65,7 @@ namespace GrassControl::SceneGeometry
 
 		// Returns limit if no closer point is found
 		float DistanceSquared(const RE::NiPoint3& position, float limit) const;
+		bool IntersectsSegment(const RE::NiPoint3& start, const RE::NiPoint3& end, float radius) const;
 
 	private:
 		inline static constexpr std::uint32_t LeafTriangleLimit = 8;
@@ -81,6 +82,7 @@ namespace GrassControl::SceneGeometry
 		};
 
 		void Build() const;
+		std::array<RE::NiPoint3, 3> Corners(std::uint32_t triangle) const;
 		std::uint32_t BuildNode(std::uint32_t first, std::uint32_t count) const;
 
 		mutable std::once_flag boundsOnce;
@@ -106,7 +108,7 @@ namespace GrassControl::SceneGeometry
 	// Caller holds the renderer lock and keeps the attached root alive
 	std::optional<ShapeSnapshot> CaptureShapes(RE::NiAVObject* root);
 
-	const ShapeSnapshot::Shape* ClosestShape(const ShapeSnapshot& snapshot, const RE::NiPoint3& position, float* distanceSquared = nullptr);
+	bool IsIgnoredShapeHit(const ShapeSnapshot& snapshot, const RE::NiPoint3& position, const RE::NiPoint3& start, const RE::NiPoint3& end, const std::unordered_set<std::string>& ignored, float radius);
 
 	// Allow another matching shape up to tolerance farther than the closest
 	bool IsShapeAllowedAt(const ShapeSnapshot& snapshot, const RE::NiPoint3& position, const std::unordered_set<std::string>& allowed, const std::unordered_set<std::string>& blocked, float tolerance);

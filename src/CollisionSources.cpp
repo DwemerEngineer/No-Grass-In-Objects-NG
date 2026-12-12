@@ -94,7 +94,7 @@ namespace GrassControl::CollisionGrid
 
 				const auto shapeIndex = nextShapeIndex++;
 				auto* shape = geometry->AsTriShape();
-				if (!shape)
+				if (!shape || shape->GetFlags().any(RE::NiAVObject::Flag::kHidden))
 					return true;
 
 				// Keep all cliff triangles for surface queries

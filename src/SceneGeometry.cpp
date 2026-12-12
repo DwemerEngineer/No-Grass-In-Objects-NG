@@ -10,6 +10,28 @@ namespace GrassControl::SceneGeometry
 		return point.GetSquaredDistance(a + edge * t);
 	}
 
+	static float SegmentsDistanceSquared(const RE::NiPoint3& start, const RE::NiPoint3& end, const RE::NiPoint3& a, const RE::NiPoint3& b)
+	{
+		const auto direction = end - start;
+		const auto edge = b - a;
+		const auto offset = start - a;
+		
+		const float lengthSquared = direction.Dot(direction);		
+		const float edgeLengthSquared = edge.Dot(edge);
+		
+		if (!(edgeLengthSquared > 0.0f))
+			return SegmentDistanceSquared(a, start, end);
+
+		const float along = direction.Dot(edge);
+		const float fromStart = edge.Dot(offset);
+		
+		const float determinant = lengthSquared * edgeLengthSquared - along * along;
+		const float fraction = determinant > 0.0f ? std::clamp((along * fromStart - direction.Dot(offset) * edgeLengthSquared) / determinant, 0.0f, 1.0f) : 0.0f;
+		const float edgeFraction = std::clamp((along * fraction + fromStart) / edgeLengthSquared, 0.0f, 1.0f);
+		
+		return SegmentDistanceSquared(a + edge * edgeFraction, start, end);
+	}
+
 	static float ClosestEdgeDistanceSquared(const RE::NiPoint3& point, const RE::NiPoint3& a, const RE::NiPoint3& b, const RE::NiPoint3& c)
 	{
 		return std::min({
@@ -64,6 +86,39 @@ namespace GrassControl::SceneGeometry
 		return point.GetSquaredDistance(a + ab * (vb / denominator) + ac * (vc / denominator));
 	}
 
+	static bool SegmentCrossesTriangle(const RE::NiPoint3& start, const RE::NiPoint3& end, const RE::NiPoint3& a, const RE::NiPoint3& b, const RE::NiPoint3& c)
+	{
+		const auto direction = end - start;
+		const auto ab = b - a;
+		const auto ac = c - a;
+		const auto p = direction.Cross(ac);
+		const float determinant = ab.Dot(p);
+		if (determinant == 0.0f)
+			return false;
+
+		const auto offset = start - a;
+		const auto q = offset.Cross(ab);
+		const float u = offset.Dot(p) / determinant;
+		const float v = direction.Dot(q) / determinant;
+		const float t = ac.Dot(q) / determinant;
+		constexpr float EdgeTolerance = 1.0e-6f;
+		return u >= -EdgeTolerance && v >= -EdgeTolerance && u + v <= 1.0f + EdgeTolerance && t >= 0.0f && t <= 1.0f;
+	}
+
+	static float SegmentTriangleDistanceSquared(const RE::NiPoint3& start, const RE::NiPoint3& end, const RE::NiPoint3& a, const RE::NiPoint3& b, const RE::NiPoint3& c)
+	{
+		if (SegmentCrossesTriangle(start, end, a, b, c))
+			return 0.0f;
+
+		return std::min({
+			TriangleDistanceSquared(start, a, b, c),
+			TriangleDistanceSquared(end, a, b, c),
+			SegmentsDistanceSquared(start, end, a, b),
+			SegmentsDistanceSquared(start, end, b, c),
+			SegmentsDistanceSquared(start, end, c, a),
+		});
+	}
+
 	static std::size_t LongestAxis(const RE::NiPoint3& extent) noexcept
 	{
 		std::size_t axis = 0;
@@ -97,17 +152,19 @@ namespace GrassControl::SceneGeometry
 		}
 	}
 
+	std::array<RE::NiPoint3, 3> TriangleMesh::Corners(std::uint32_t triangle) const
+	{
+		const auto* corner = indices.data() + static_cast<std::size_t>(triangle) * 3;
+		return { vertices[corner[0]], vertices[corner[1]], vertices[corner[2]] };
+	}
+
 	std::uint32_t TriangleMesh::BuildNode(std::uint32_t first, std::uint32_t count) const
 	{
 		const float inf = std::numeric_limits<float>::infinity();
 		Node node{ { inf, inf, inf }, { -inf, -inf, -inf }, first, count };
 
 		for (std::uint32_t i = first; i < first + count; ++i) {
-			const auto base = static_cast<std::size_t>(triangles[i]) * 3;
-
-			for (std::size_t corner = 0; corner < 3; ++corner) {
-				const auto& point = vertices[indices[base + corner]];
-
+			for (const auto& point : Corners(triangles[i])) {
 				for (std::size_t axis = 0; axis < 3; ++axis) {
 					node.min[axis] = std::min(node.min[axis], point[axis]);
 					node.max[axis] = std::max(node.max[axis], point[axis]);
@@ -123,8 +180,8 @@ namespace GrassControl::SceneGeometry
 		const auto axis = LongestAxis(node.max - node.min);
 		const auto middle = first + count / 2;
 		const auto centroidSum = [&](std::uint32_t triangle) {
-			const auto base = static_cast<std::size_t>(triangle) * 3;
-			return vertices[indices[base]][axis] + vertices[indices[base + 1]][axis] + vertices[indices[base + 2]][axis];
+			const auto [a, b, c] = Corners(triangle);
+			return a[axis] + b[axis] + c[axis];
 		};
 
 		std::nth_element(triangles.begin() + first, triangles.begin() + middle, triangles.begin() + first + count,
@@ -157,11 +214,8 @@ namespace GrassControl::SceneGeometry
 
 			if (node.IsLeaf()) {
 				for (std::uint32_t i = node.first; i < node.first + node.count; ++i) {
-					const auto base = static_cast<std::size_t>(triangles[i]) * 3;
-					const float distSq = TriangleDistanceSquared(
-						position, vertices[indices[base]], vertices[indices[base + 1]], vertices[indices[base + 2]]);
-
-					limit = std::min(limit, distSq);
+					const auto [a, b, c] = Corners(triangles[i]);
+					limit = std::min(limit, TriangleDistanceSquared(position, a, b, c));
 				}
 
 				return;
@@ -177,6 +231,36 @@ namespace GrassControl::SceneGeometry
 
 		visit(visit, 0);
 		return limit;
+	}
+
+	bool TriangleMesh::IntersectsSegment(const RE::NiPoint3& start, const RE::NiPoint3& end, float radius) const
+	{
+		std::call_once(boundsOnce, [this] { Build(); });
+
+		const auto overlaps = [&](const Node& node) {
+			for (std::size_t axis = 0; axis < 3; ++axis) {
+				const auto [low, high] = std::minmax(start[axis], end[axis]);
+				if (low - radius > node.max[axis] || high + radius < node.min[axis])
+					return false;
+			}
+
+			return true;
+		};
+
+		const auto visit = [&](const auto& recurse, std::uint32_t index) -> bool {
+			const auto& node = nodes[index];
+			if (!overlaps(node))
+				return false;
+			if (!node.IsLeaf())
+				return recurse(recurse, node.first) || recurse(recurse, node.right);
+
+			return std::ranges::any_of(std::span(triangles).subspan(node.first, node.count), [&](std::uint32_t triangle) {
+				const auto [a, b, c] = Corners(triangle);
+				return SegmentTriangleDistanceSquared(start, end, a, b, c) <= radius * radius;
+			});
+		};
+
+		return !nodes.empty() && visit(visit, 0);
 	}
 
 	static bool IsSupportedTriShape(RE::BSGeometry::Type type) noexcept
@@ -247,7 +331,7 @@ namespace GrassControl::SceneGeometry
 		ShapeSnapshot snapshot{ root->name.c_str(), {} };
 		std::size_t totalVertices = 0;
 
-		const bool complete = VisitScene(root, MaxSceneObjects, false, [&](RE::NiAVObject& object, const RE::NiTransform&) {
+		const bool complete = VisitScene(root, MaxSceneObjects, true, [&](RE::NiAVObject& object, const RE::NiTransform&) {
 			const auto& transform = object.world;
 			if (!std::isfinite(transform.scale) || transform.scale == 0.0f)
 				return true;
@@ -271,7 +355,7 @@ namespace GrassControl::SceneGeometry
 		return complete ? std::optional(std::move(snapshot)) : std::nullopt;
 	}
 
-	const ShapeSnapshot::Shape* ClosestShape(const ShapeSnapshot& snapshot, const RE::NiPoint3& position, float* distanceSquared)
+	static const ShapeSnapshot::Shape* ClosestShape(const ShapeSnapshot& snapshot, const RE::NiPoint3& position, float* distanceSquared = nullptr)
 	{
 		float closestDistanceSquared = std::numeric_limits<float>::max();
 		const ShapeSnapshot::Shape* closest = nullptr;
@@ -288,6 +372,18 @@ namespace GrassControl::SceneGeometry
 			*distanceSquared = closestDistanceSquared;
 
 		return closest;
+	}
+
+	bool IsIgnoredShapeHit(const ShapeSnapshot& snapshot, const RE::NiPoint3& position, const RE::NiPoint3& start, const RE::NiPoint3& end, const std::unordered_set<std::string>& ignored, float radius)
+	{
+		// An ignored shape can be closest to the root while another shape overlaps the grass
+		for (const auto& shape : snapshot.shapes) {
+			if (!MatchesShape(shape.name, snapshot.root, ignored) && shape.mesh->IntersectsSegment(start, end, radius))
+				return false;
+		}
+
+		const auto* closest = ClosestShape(snapshot, position);
+		return closest && MatchesShape(closest->name, snapshot.root, ignored);
 	}
 
 	bool IsShapeAllowedAt(const ShapeSnapshot& snapshot, const RE::NiPoint3& position, const std::unordered_set<std::string>& allowed, const std::unordered_set<std::string>& blocked, float tolerance)

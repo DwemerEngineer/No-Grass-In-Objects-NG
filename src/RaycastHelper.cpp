@@ -1,6 +1,5 @@
 #include "GrassControl/RaycastHelper.h"
 #include "GrassControl/Engine.h"
-#include "GrassControl/SceneGeometry.h"
 
 namespace GrassControl
 {
@@ -101,11 +100,9 @@ namespace GrassControl
 				if (onCliff && IsCliffAt(hit, point))
 					continue;
 
-				if (const auto rule = partIgnoredObjects.find(hit.formID); rule != partIgnoredObjects.end()) {
-					const auto names = physics.GetShapeNames(hit, point);
-					if (names && SceneGeometry::MatchesShape(names->shape, names->root, rule->second.ignoredShapes))
-						continue;
-				}
+				const auto rule = partIgnoredObjects.find(hit.formID);
+				if (rule != partIgnoredObjects.end() && physics.IsIgnoredShapeHit(hit, point, { begin.x, begin.y, begin.z }, { end.x, end.y, end.z }, rule->second, result.capsuleRadius))
+					continue;
 
 				return false;
 			}
