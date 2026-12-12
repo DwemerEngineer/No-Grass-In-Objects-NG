@@ -32,7 +32,10 @@
     },
     {
       "name": "buildtype-release-msvc",
-      "hidden": true
+      "hidden": true,
+      "cacheVariables": {
+        "BUILD_ZIP": "ON"
+      }
     },
     {
       "name": "x64",
@@ -90,8 +93,8 @@
     {
       "name": "release-msvc",
       "configurePreset": "release-msvc",
-      "displayName": "2. (Release) MSVC",
-      "configuration": "Release"
+      "displayName": "2. (RelWithDebInfo) MSVC",
+      "configuration": "RelWithDebInfo"
     }
   ],
   "workflowPresets": [
