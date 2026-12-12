@@ -156,6 +156,20 @@ namespace GrassControl
 			inline static REL::Relocation<decltype(thunk)> func;
 		};
 
+		// The engine caches per-thread plugin copies without locking
+		struct GetThreadFile
+		{
+			static RE::TESFile* thunk(RE::TESFile* a_file, std::uint32_t a_threadID, std::uint32_t a_cacheSize)
+			{
+				static std::mutex mutex;
+				std::scoped_lock lock(mutex);
+
+				return func(a_file, a_threadID, a_cacheSize);
+			}
+
+			inline static REL::Relocation<decltype(thunk)> func;
+		};
+
 		void InstallHooks()
 		{
 			const bool marketplace = REL::Module::IsAE() && REL::Module::get().version() >= SKSE::RUNTIME_SSE_1_6_1130;
@@ -171,6 +185,9 @@ namespace GrassControl
 
 			stl::write_thunk_call<AddCellGrassNow>(RELOCATION_ID(13148, 13288).address() + stl::relocate_runtime(0x905, 0xB29, 0x905, 0x9D9));
 			stl::write_thunk_jump<AddCellGrassTaskRun>(RELOCATION_ID(13138, 13278).address() + 0xF);
+
+			if (Config::ExtendGrassDistance || Config::DynDOLODGrassMode == 2 || Config::GrassCliffs || Config::GeneratingCache)
+				stl::write_thunk_jump<GetThreadFile>(RELOCATION_ID(13923, 14018).address() + REL::Relocate(0xA7, 0xB7, 0xA7));
 
 			if ((Config::RayCast || Config::GrassCliffs) && !WorldWriteLock::func.address()) {
 				const auto address = RELOCATION_ID(66977, 68234).address();
@@ -390,20 +407,6 @@ namespace GrassControl
 			static void thunk(RE::TES* a_TES)
 			{
 				UpdateGrassGridNow(a_TES, 0, 0, -1);
-			}
-
-			inline static REL::Relocation<decltype(thunk)> func;
-		};
-
-		// The engine caches per-thread plugin copies without locking
-		struct GetThreadFile
-		{
-			static RE::TESFile* thunk(RE::TESFile* a_file, std::uint32_t a_threadID, std::uint32_t a_cacheSize)
-			{
-				static std::mutex mutex;
-				std::scoped_lock lock(mutex);
-
-				return func(a_file, a_threadID, a_cacheSize);
 			}
 
 			inline static REL::Relocation<decltype(thunk)> func;
@@ -713,7 +716,6 @@ namespace GrassControl
 
 			stl::write_thunk_jump<UpdateGrassGridEnable>(RELOCATION_ID(13190, 13335).address());
 			stl::write_thunk_jump<UpdateGrassGridDisable>(RELOCATION_ID(13191, 13336).address());
-			stl::write_thunk_jump<GetThreadFile>(RELOCATION_ID(13923, 14018).address() + REL::Relocate(0xA7, 0xB7, 0xA7));
 
 			GrassNodeShards::Install();
 		}

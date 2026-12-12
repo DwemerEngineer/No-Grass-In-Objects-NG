@@ -404,7 +404,10 @@ namespace GrassControl::CollisionGrid::PlacementReader
 			return;
 
 		// Only preload threads use these copies, so the engine never sees them closed
-		const stl::scope_exit close([&] { reader->CloseTES(true); });
+		const stl::scope_exit close([&] {
+			if (reader->threadSafeParent)
+				reader->CloseTES(true);
+		});
 		if (!reader->SeekCell(world, x, y))
 			return;
 
