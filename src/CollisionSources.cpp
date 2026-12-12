@@ -399,8 +399,13 @@ namespace GrassControl::CollisionGrid::PlacementReader
 
 	static void ReadCellReferences(RE::TESWorldSpace* world, RE::TESFile* source, int x, int y, std::unordered_map<RE::FormID, ReferenceRecord>& records)
 	{
-		auto reader = ReadPlugin(source);
-		if (!reader || !reader->SeekCell(world, x, y))
+		auto* reader = source->Duplicate();
+		if (!reader || (!reader->file && !reader->OpenTES(RE::NiFile::OpenMode::kReadOnly, false)))
+			return;
+
+		// Only preload threads use these copies, so the engine never sees them closed
+		const stl::scope_exit close([&] { reader->CloseTES(true); });
+		if (!reader->SeekCell(world, x, y))
 			return;
 
 		if (!reader->SeekNextForm(true) || reader->currentform.form != Tag("GRUP") || reader->currentform.formID != CellChildrenGroup)

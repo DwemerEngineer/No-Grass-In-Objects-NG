@@ -395,6 +395,20 @@ namespace GrassControl
 			inline static REL::Relocation<decltype(thunk)> func;
 		};
 
+		// The engine caches per-thread plugin copies without locking
+		struct GetThreadFile
+		{
+			static RE::TESFile* thunk(RE::TESFile* a_file, std::uint32_t a_threadID, std::uint32_t a_cacheSize)
+			{
+				static std::mutex mutex;
+				std::scoped_lock lock(mutex);
+
+				return func(a_file, a_threadID, a_cacheSize);
+			}
+
+			inline static REL::Relocation<decltype(thunk)> func;
+		};
+
 		static void ThrowOurMethodException(const std::uint8_t ourMethod)
 		{
 			stl::report_and_fail("GrassControl.dll: unexpected ourMethod: " + std::to_string(ourMethod));
@@ -699,6 +713,7 @@ namespace GrassControl
 
 			stl::write_thunk_jump<UpdateGrassGridEnable>(RELOCATION_ID(13190, 13335).address());
 			stl::write_thunk_jump<UpdateGrassGridDisable>(RELOCATION_ID(13191, 13336).address());
+			stl::write_thunk_jump<GetThreadFile>(RELOCATION_ID(13923, 14018).address() + REL::Relocate(0xA7, 0xB7, 0xA7));
 
 			GrassNodeShards::Install();
 		}
