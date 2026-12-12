@@ -96,6 +96,11 @@ namespace GrassControl::Util
 			return { reinterpret_cast<const char*>(utf8.data()), utf8.size() };
 		}
 
+		bool LoadIni(std::string_view contents, CSimpleIniA& ini)
+		{
+			return contents.find('\0') == std::string_view::npos && ini.LoadData(contents.data(), contents.size()) >= 0;
+		}
+
 		bool IsMissing(const std::error_code& error)
 		{
 			return error == std::errc::no_such_file_or_directory ||
@@ -155,7 +160,7 @@ namespace GrassControl::Util
 			}
 
 			// The first config containing a form takes precedence
-			std::ranges::sort(paths);
+			std::ranges::sort(paths, CaseInsensitivePathLess{});
 			std::set<std::filesystem::path, CaseInsensitivePathLess> seen;
 			std::erase_if(paths, [&](const auto& path) { return !seen.insert(path).second; });
 		}
@@ -250,128 +255,5 @@ namespace GrassControl::Util
 		}
 
 		logger::info("Forms {} were successfully added to {}", fmt::join(ids, ", "), settingNameForLog);
-	}
-
-	static bool CollectSceneObjects(RE::NiAVObject* object, std::set<RE::NiAVObject*>& objects)
-	{
-		if (!object)
-			return false;
-
-		std::vector pending{ object };
-		while (!pending.empty()) {
-			auto* current = pending.back();
-			pending.pop_back();
-			if (!current || !objects.insert(current).second)
-				continue;
-
-			if (objects.size() > MaxSceneObjects || pending.size() > MaxSceneObjects) {
-				objects.clear();
-				return false;
-			}
-
-			if (auto* node = current->AsNode()) {
-				for (const auto& child : node->GetChildren()) {
-					if (pending.size() >= MaxSceneObjects) {
-						objects.clear();
-						return false;
-					}
-
-					if (child.get())
-						pending.push_back(child.get());
-				}
-			}
-		}
-
-		return true;
-	}
-
-	std::optional<ShapeSnapshot> CaptureShapes(RE::NiAVObject* root)
-	{
-		if (!root)
-			return std::nullopt;
-
-		std::set<RE::NiAVObject*> objects;
-		if (!CollectSceneObjects(root, objects))
-			return std::nullopt;
-
-		ShapeSnapshot snapshot{ root->name.c_str(), {} };
-		std::size_t totalVertices = 0;
-		for (auto* object : objects) {
-			const auto& transform = object->world;
-			if (!std::isfinite(transform.scale) || transform.scale == 0)
-				continue;
-
-			const auto toWorld = [&](const RE::NiPoint3& local) { return transform.rotate * (local * transform.scale) + transform.translate; };
-
-			ShapeSnapshot::Shape shape{ object->name.c_str(), {} };
-			if (auto* niShape = object->AsNiTriShape()) {
-				auto modelData = niShape->GetRuntimeData().spModelData;
-				if (!modelData || !modelData->vertex)
-					continue;
-
-				const auto count = static_cast<std::size_t>(modelData->vertices);
-				if (count > MaxSceneVertices - totalVertices)
-					return std::nullopt;
-
-				totalVertices += count;
-				shape.vertices.reserve(count);
-				for (std::size_t i = 0; i < count; ++i)
-					shape.vertices.push_back(toWorld(modelData->vertex[i]));
-
-			} else if (auto* bsShape = object->AsTriShape()) {
-				// Dynamic and skinned buffers need separate synchronization
-				const auto type = bsShape->GetType().get();
-				if ((type != RE::BSGeometry::Type::kTriShape && type != RE::BSGeometry::Type::kMeshLODTriShape && type != RE::BSGeometry::Type::kSubIndexTriShape) ||
-					bsShape->GetGeometryRuntimeData().skinInstance)
-					continue;
-
-				auto* rendererData = bsShape->GetGeometryRuntimeData().rendererData;
-				if (!rendererData || !rendererData->rawVertexData)
-					continue;
-
-				const auto stride = rendererData->vertexDesc.GetSize();
-				const auto positionOffset = rendererData->vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::Attribute::VA_POSITION);
-				if (stride < sizeof(RE::NiPoint3) || stride > 1024 || positionOffset > stride - sizeof(RE::NiPoint3))
-					continue;
-
-				const auto count = static_cast<std::size_t>(bsShape->GetTrishapeRuntimeData().vertexCount);
-				if (count > MaxSceneVertices - totalVertices)
-					return std::nullopt;
-
-				totalVertices += count;
-				shape.vertices.reserve(count);
-				for (std::size_t i = 0; i < count; ++i) {
-					RE::NiPoint3 vertex;
-					std::memcpy(&vertex, rendererData->rawVertexData + stride * i + positionOffset, sizeof(vertex));
-					shape.vertices.push_back(toWorld(vertex));
-				}
-
-			} else {
-				continue;
-			}
-
-			if (!shape.vertices.empty())
-				snapshot.shapes.push_back(std::move(shape));
-		}
-
-		return snapshot;
-	}
-
-	const ShapeSnapshot::Shape* ClosestShape(const ShapeSnapshot& snapshot, const RE::NiPoint3& position)
-	{
-		float closestDistanceSquared = std::numeric_limits<float>::max();
-		const ShapeSnapshot::Shape* closest = nullptr;
-
-		for (const auto& shape : snapshot.shapes) {
-			for (const auto& vertex : shape.vertices) {
-				const auto distanceSquared = vertex.GetSquaredDistance(position);
-				if (std::isfinite(distanceSquared) && distanceSquared < closestDistanceSquared) {
-					closestDistanceSquared = distanceSquared;
-					closest = &shape;
-				}
-			}
-		}
-
-		return closest;
 	}
 }

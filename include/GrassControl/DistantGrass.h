@@ -2,7 +2,7 @@
 
 namespace GrassControl::DistantGrass
 {
-	// Include callers still waiting for grassCreateLock when draining cell holders
+	// Count callers waiting for grassCreateLock when draining holders
 	class CellHoldCount final
 	{
 	public:
@@ -86,9 +86,6 @@ namespace GrassControl::DistantGrass
 		void Insert(std::string_view world, int x, int y);
 
 	private:
-		static std::string Lower(std::string_view text);
-		static std::uint32_t Key(int x, int y);
-
 		// Parse <world>x<x>y<y>.cgid from the end, as world IDs can contain x and y
 		void AddFile(std::string name);
 		void Scan();
@@ -223,7 +220,7 @@ namespace GrassControl::DistantGrass
 		static std::uint64_t Key(RE::FormID world, int x, int y);
 		static RE::TESObjectCELL* CreateStandIn(RE::TESWorldSpace* world, int x, int y);
 
-		// Caller holds gridState.cellMapMutex, returns true when the entry can be removed
+		// Caller holds gridState.cellMapMutex
 		bool Unload(Entry& entry);
 		void Discard(Entry& entry);
 
@@ -259,7 +256,7 @@ namespace GrassControl::DistantGrass
 
 	void Install();
 
-	// Returns false if collision or an existing task requires a retry
+	// Retry when collision is unavailable or a task is already queued
 	bool QueueGrassPlacement(RE::TESObjectCELL* cell);
 
 	void ResetGridUpdates();
@@ -293,7 +290,6 @@ namespace GrassControl::DistantGrass
 	// Caller holds gridState.cellMapMutex, returns false if a task is already queued
 	bool PrepareGrassTask(const std::shared_ptr<CellInfo>& info, RE::TESObjectCELL* cell, GrassState wanted);
 
-	// Visit nearby cells before the outer rings
 	template <class F>
 	void ForEachGrassCell(int centerX, int centerY, int radius, F&& visit)
 	{

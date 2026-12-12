@@ -6,11 +6,6 @@
 
 namespace GrassControl::CollisionGrid
 {
-	static RE::NiPoint3 ToPoint3(const RE::hkVector4& vector)
-	{
-		return { vector.quad.m128_f32[0], vector.quad.m128_f32[1], vector.quad.m128_f32[2] };
-	}
-
 	static bool CastShape(const RE::hkpShape* shape, const RE::hkpShapeRayCastInput& input, RE::hkpShapeRayCastOutput& output)
 	{
 		using CastRay = bool* (*)(const RE::hkpShape*, bool*, const RE::hkpShapeRayCastInput&, RE::hkpShapeRayCastOutput&);
@@ -72,10 +67,10 @@ namespace GrassControl::CollisionGrid
 
 	std::optional<Hit> CellGeometry::Cast(const Instance& instance, const RE::NiPoint3& start, const RE::NiPoint3& end) const
 	{
-		constexpr float HavokScale = 0.0142875f;
+		const float havokScale = RE::bhkWorld::GetWorldScale();
 		const auto* body = instance.body;
-		auto localStart = instance.toLocal * start * HavokScale;
-		auto localEnd = instance.toLocal * end * HavokScale;
+		auto localStart = instance.toLocal * start * havokScale;
+		auto localEnd = instance.toLocal * end * havokScale;
 
 		if (body->hasOffset) {
 			const auto inverseRotation = body->offsetRotation.Transpose();
@@ -93,7 +88,7 @@ namespace GrassControl::CollisionGrid
 		if (!CastShape(body->shape, input, output) || !(output.hitFraction >= 0.0f && output.hitFraction <= 1.0f))
 			return std::nullopt;
 
-		auto normal = ToPoint3(output.normal);
+		auto normal = Util::ToPoint3(output.normal);
 		if (body->hasOffset)
 			normal = body->offsetRotation * normal;
 
@@ -201,7 +196,7 @@ namespace GrassControl::CollisionGrid
 						continue;
 
 					const Key key{ world, x + dx, y + dy };
-					if (!loadedCells.contains(key) && pendingCells.insert(key).second)
+					if (!loadedCells.Contains(key) && pendingCells.insert(key).second)
 						loadQueue.push_back({ key, {} });
 				}
 			}
@@ -228,8 +223,8 @@ namespace GrassControl::CollisionGrid
 		std::shared_ptr<const CellGeometry> geometry;
 		{
 			std::scoped_lock lock(mutex);
-			if (const auto it = loadedCells.find(key); it != loadedCells.end())
-				geometry = it->second.geometry;
+			if (const auto* entry = loadedCells.Find(key))
+				geometry = *entry;
 		}
 
 		if (geometry)
@@ -260,8 +255,7 @@ namespace GrassControl::CollisionGrid
 		++generation;
 		{
 			std::scoped_lock lock(mutex);
-			loadedCells.clear();
-			loadedOrder.clear();
+			loadedCells.Clear();
 			loadQueue.clear();
 			pendingCells.clear();
 			completedCells.clear();
@@ -270,8 +264,7 @@ namespace GrassControl::CollisionGrid
 
 		{
 			std::scoped_lock lock(placementMutex);
-			placements.clear();
-			placementOrder.clear();
+			placements.Clear();
 		}
 
 		PlacementReader::Clear();
@@ -347,17 +340,7 @@ namespace GrassControl::CollisionGrid
 			}
 
 			pendingCells.erase(*key);
-			if (const auto it = loadedCells.find(*key); it != loadedCells.end())
-				loadedOrder.erase(it->second.order);
-
-			loadedOrder.push_back(*key);
-			loadedCells.insert_or_assign(*key, LoadedCell{ std::move(geometry), std::prev(loadedOrder.end()) });
-
-			while (loadedCells.size() > cellCapacity && !loadedOrder.empty()) {
-				loadedCells.erase(loadedOrder.front());
-				loadedOrder.pop_front();
-			}
-
+			loadedCells.InsertOrAssign(*key, std::move(geometry), cellCapacity);
 			completedCells.push_back(*key);
 		}
 	}
@@ -366,8 +349,8 @@ namespace GrassControl::CollisionGrid
 	{
 		{
 			std::scoped_lock lock(placementMutex);
-			if (const auto it = placements.find(key); it != placements.end())
-				return it->second;
+			if (const auto* cached = placements.Find(key))
+				return *cached;
 		}
 
 		auto cellPlacements = PlacementReader::Read(world, key.x, key.y);
@@ -376,14 +359,7 @@ namespace GrassControl::CollisionGrid
 
 		auto result = std::make_shared<const Placements>(std::move(*cellPlacements));
 		std::scoped_lock lock(placementMutex);
-
-		if (placements.insert_or_assign(key, result).second)
-			placementOrder.push_back(key);
-
-		while (placements.size() > PlacementCapacity && !placementOrder.empty()) {
-			placements.erase(placementOrder.front());
-			placementOrder.pop_front();
-		}
+		placements.InsertOrAssign(key, result, PlacementCapacity);
 
 		return result;
 	}
@@ -420,6 +396,9 @@ namespace GrassControl::CollisionGrid
 				if (!model)
 					continue;
 
+				if (!std::isfinite(placement.scale) || placement.scale == 0.0f)
+					continue;
+
 				RE::NiTransform modelToWorld;
 				modelToWorld.rotate.SetEulerAnglesXYZ(placement.angle);
 				modelToWorld.translate = placement.position;
@@ -435,7 +414,7 @@ namespace GrassControl::CollisionGrid
 				}
 
 				if (index == neighborPlacements.size() / 2)
-					objects.push_back({ model, placement.base, modelToWorld });
+					objects.push_back({ model, placement.base, placement.reference, modelToWorld });
 			}
 		}
 

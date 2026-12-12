@@ -100,13 +100,8 @@ namespace GrassControl::Config
 			CSimpleIniA ini;
 			ini.SetUnicode();
 			ini.SetMultiLine();
-			if (contents.find('\0') != std::string::npos) {
-				logger::error("GrassControl.ini contains NUL bytes; keeping defaults");
-				return;
-			}
-
-			if (const auto result = ini.LoadData(contents); result < 0) {
-				logger::error("Failed to parse GrassControl.ini (code: {}); keeping defaults", result);
+			if (!Util::Files::LoadIni(contents, ini)) {
+				logger::error("Failed to parse GrassControl.ini; keeping defaults");
 				return;
 			}
 
@@ -123,7 +118,7 @@ namespace GrassControl::Config
 					CSimpleIniA updated;
 					updated.SetUnicode();
 					updated.SetMultiLine();
-					if (current.find('\0') != std::string::npos || updated.LoadData(current) < 0) {
+					if (!Util::Files::LoadIni(current, updated)) {
 						return false;
 					}
 
@@ -205,7 +200,7 @@ namespace GrassControl::Config
 				CSimpleIniA ini;
 				ini.SetUnicode();
 				ini.SetMultiLine();
-				if (contents.find('\0') != std::string::npos || ini.LoadData(contents) < 0 || ini.SetBoolValue(section, key, value) < 0) {
+				if (!Util::Files::LoadIni(contents, ini) || ini.SetBoolValue(section, key, value) < 0) {
 					return false;
 				}
 

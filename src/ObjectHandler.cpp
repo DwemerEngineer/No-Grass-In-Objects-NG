@@ -5,7 +5,7 @@ namespace GrassControl::ObjectHandler
 {
 	static std::optional<RE::FormID> ParseObjectKey(const char* key, const std::string& settingName, std::vector<std::string>& parts)
 	{
-		parts = clib_util::string::split(key, "|");
+		parts = Util::StringHelpers::Split(key, '|', false);
 		if (parts.empty())
 			return std::nullopt;
 
@@ -23,7 +23,77 @@ namespace GrassControl::ObjectHandler
 		return formID;
 	}
 
-	static void AddCliffObjects(CSimpleIniA::TNamesDepend& values, std::unordered_map<RE::FormID, CliffObject>& cliffObjects)
+	static bool IsSlopeCheckValue(std::string_view value)
+	{
+		return Util::CaseInsensitiveString::Equal{}(value, "SlopeCheck") || Util::CaseInsensitiveString::Equal{}(value, "-SlopeCheck");
+	}
+
+	static std::optional<float> ParseNumber(std::string_view value)
+	{
+		float number = 0.0f;
+		const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), number);
+		if (error != std::errc{} || end != value.data() + value.size())
+			return std::nullopt;
+
+		return number;
+	}
+
+	static bool HasCliffOverrides(std::span<const std::string> fields)
+	{
+		if (fields.empty())
+			return false;
+		if (fields.front().contains(','))
+			return true;
+		return fields.size() > 1 && (fields[1].empty() || fields[1] == "NONE" || IsSlopeCheckValue(fields[1]));
+	}
+
+	static void AddCliffShapes(std::string_view field, std::unordered_set<std::string>& allowedShapes, std::unordered_set<std::string>& blockedShapes)
+	{
+		for (auto str : Util::StringHelpers::Split(field, ',', true)) {
+			str = Util::StringHelpers::Trim(str);
+			if (str.empty() || str == "NONE" || Util::CaseInsensitiveString::Equal{}(str, "Steep"))
+				continue;
+
+			if (str.contains("~")) {
+				std::erase(str, '~');
+				blockedShapes.insert(std::move(str));
+			} else {
+				allowedShapes.insert(std::move(str));
+			}
+		}
+	}
+
+	static void ParseCliffOverrides(std::span<const std::string> fields, CliffObject& rule)
+	{
+		for (std::size_t i = 0; i < fields.size(); ++i) {
+			const auto& value = fields[i];
+			if (value.empty() || value == "NONE")
+				continue;
+
+			bool valid = false;
+			if (i == 0) {
+				valid = IsSlopeCheckValue(value);
+				if (valid)
+					rule.slopeCheck = value.front() != '-';
+			} else {
+				const auto number = ParseNumber(value);
+				valid = number && std::isfinite(*number) && *number >= 0.0f && (i != 2 || *number <= 4.0f);
+				if (valid) {
+					if (i == 1)
+						rule.edgeDrop = *number;
+					else if (i == 2)
+						rule.edgeReach = *number;
+					else
+						rule.shapeOverlap = *number;
+				}
+			}
+
+			if (!valid)
+				logger::warn("Invalid CliffObjects value '{}' in field {}", value, i + 3);
+		}
+	}
+
+	static void AddCliffObjects(CSimpleIniA::TNamesDepend& values, std::unordered_map<RE::FormID, CliffObject>& cliffObjects, bool overrides)
 	{
 		for (const auto& key : values) {
 			std::vector<std::string> splitKey;
@@ -31,22 +101,20 @@ namespace GrassControl::ObjectHandler
 			if (!formID)
 				continue;
 
-			std::unordered_set<std::string> allowedShapes;
-			std::unordered_set<std::string> blockedShapes;
+			CliffObject rule;
 
-			for (auto& str : splitKey) {
-				if (str.contains("~")) {
-					std::erase(str, '~');
-					blockedShapes.insert(str);
-				} else if (Util::CaseInsensitiveString::Equal{}(str, "Steep")) {
-					// Steep classifies the whole cliff rather than a shape
-					continue;
-				} else {
-					allowedShapes.insert(str);
-				}
+			if (!overrides && !HasCliffOverrides(splitKey)) {
+				for (const auto& field : splitKey)
+					AddCliffShapes(field, rule.allowedShapes, rule.blockedShapes);
+			} else if (splitKey.size() > 5) {
+				logger::warn("Too many fields in CliffObjects entry '{}'", key.pItem);
+				continue;
+			} else if (!splitKey.empty()) {
+				AddCliffShapes(splitKey.front(), rule.allowedShapes, rule.blockedShapes);
+				ParseCliffOverrides(std::span(splitKey).subspan(1), rule);
 			}
 
-			cliffObjects.try_emplace(*formID, std::move(allowedShapes), std::move(blockedShapes));
+			cliffObjects.try_emplace(*formID, std::move(rule));
 		}
 	}
 
@@ -88,13 +156,8 @@ namespace GrassControl::ObjectHandler
 				continue;
 			}
 
-			if (contents.find('\0') != std::string::npos) {
-				logger::error("Object config contains NUL bytes: {}", Util::Files::PathForLog(config));
-				continue;
-			}
-
-			if (const auto rc = ini.LoadData(contents); rc < 0) {
-				logger::error("Failed to parse object config (code: {})", rc);
+			if (!Util::Files::LoadIni(contents, ini)) {
+				logger::error("Failed to parse object config: {}", Util::Files::PathForLog(config));
 				continue;
 			}
 
@@ -116,7 +179,7 @@ namespace GrassControl::ObjectHandler
 
 				if (type == "CliffObjects") {
 					logger::info("{} grass objects found", values.size());
-					AddCliffObjects(values, cliffObjects);
+					AddCliffObjects(values, cliffObjects, name == "CliffObjects|Overrides");
 				} else {
 					logger::info("{} ignored triShapes found", values.size());
 					AddPartIgnoredObjects(values, partIgnoredObjects);

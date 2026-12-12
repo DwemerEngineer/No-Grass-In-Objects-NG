@@ -1,5 +1,6 @@
 #pragma once
 
+#include "GrassControl/SceneGeometry.h"
 #include "GrassControl/Util.h"
 
 namespace GrassControl::CollisionGrid
@@ -31,22 +32,24 @@ namespace GrassControl::CollisionGrid
 		{
 			std::string shape;
 			std::string texture;
-			RE::NiPoint3 center;
-			float radius = 0.0f;
+			std::shared_ptr<const SceneGeometry::TriangleMesh> mesh;
 			std::uint32_t index = 0;
+			// Not alpha tested
+			bool solid = true;
 		};
 
 		std::string rootName;
 		std::vector<Body> bodies;
 		RE::NiPointer<RE::NiNode> root;
 
-		const Util::ShapeSnapshot& Shapes() const;
+		const SceneGeometry::ShapeSnapshot& Shapes() const;
 		const std::vector<Surface>& Surfaces() const;
 
 	private:
-		mutable std::once_flag shapesOnce;
-		mutable Util::ShapeSnapshot shapes;
-		mutable std::once_flag surfacesOnce;
+		void CaptureGeometry() const;
+
+		mutable std::once_flag geometryOnce;
+		mutable SceneGeometry::ShapeSnapshot shapes;
 		mutable std::vector<Surface> surfaces;
 	};
 
@@ -64,18 +67,11 @@ namespace GrassControl::CollisionGrid
 	private:
 		inline static constexpr std::size_t Capacity = 2048;
 
-		struct Entry
-		{
-			std::shared_ptr<const Model> model;
-			std::list<std::string>::iterator order;
-		};
-
-		std::shared_ptr<const Model> LoadModel(const std::string& path) const;
-		void TrimUnusedModels();
+		// Return nullopt to retry later instead of caching the failure
+		std::optional<std::shared_ptr<const Model>> LoadModel(const std::string& path) const;
 
 		std::mutex mutex;
-		std::unordered_map<std::string, Entry> entries;
-		std::list<std::string> useOrder;
+		Util::EvictingCache<std::string, std::shared_ptr<const Model>, Util::EvictionOrder::Lru> entries;
 		std::unordered_map<std::string, std::shared_future<std::shared_ptr<const Model>>> pendingLoads;
 		mutable std::atomic<std::uint32_t> loadFailureCount{ 0 };
 	};

@@ -147,6 +147,8 @@ namespace GrassControl
 					return;
 				}
 
+				const auto previousWrite = std::exchange(GidFileCache::cacheWrite, {});
+				const stl::scope_exit restoreWrite([&] { GidFileCache::cacheWrite = previousWrite; });
 				const auto started = std::chrono::steady_clock::now();
 				GrassPatchCreation::AddCell(manager, cell, abort, func.get());
 				if (Config::GeneratingCache)
@@ -178,12 +180,13 @@ namespace GrassControl
 
 			if (Config::ProfilerReport) {
 				if (marketplace)
-					stl::write_thunk_call<ConsoleOpen>(REL::ID(442669).address() + stl::relocate_runtime(0x15D, 0x15D, 0x15D, 0x16B));
+					stl::write_thunk_call<ConsoleOpen>(REL::ID(442669).address() + (stl::is_ae_17() ? 0x16B : 0x15D));
 				else
 					stl::write_thunk_call<ConsoleOpen>(RELOCATION_ID(50155, 51082).address() + REL::Relocate(0x142, 0x15C, 0x14F));
 			}
 
-			stl::write_thunk_call<AddCellGrassNow>(RELOCATION_ID(13148, 13288).address() + stl::relocate_runtime(0x905, 0xB29, 0x905, 0x9D9));
+			if (!Config::GeneratingCache)
+				stl::write_thunk_call<AddCellGrassNow>(RELOCATION_ID(13148, 13288).address() + stl::relocate_runtime(0x905, 0xB29, 0x905, 0x9D9));
 			stl::write_thunk_jump<AddCellGrassTaskRun>(RELOCATION_ID(13138, 13278).address() + 0xF);
 
 			if (Config::ExtendGrassDistance || Config::DynDOLODGrassMode == 2 || Config::GrassCliffs || Config::GeneratingCache)
@@ -248,7 +251,7 @@ namespace GrassControl
 					REL::safe_write(addr + 2, static_cast<std::uint8_t>(mode));
 			}
 
-			// Shared placement starts a new buffer when full, while native placement would overrun it
+			// Native placement overruns full buffers
 			if (Config::ExtendGrassCount)
 				REL::safe_write(RELOCATION_ID(15220, 15385).address() + REL::Relocate(0x433 - 0x3C0, 0x68, 0x433 - 0x3C0), REL::NOP6, 6);
 
@@ -421,12 +424,12 @@ namespace GrassControl
 		{
 			auto& trampoline = SKSE::GetTrampoline();
 
-			// Older flat runtimes leave cell-map readers unlocked while distant cell creation can grow the map
+			// SE and older AE cell-map readers need locking during distant cell creation
 			if (!REL::Module::IsVR() && !stl::is_ae_17()) {
 				stl::write_thunk_jump<WorldCellLookup>(RELOCATION_ID(13549, 30798).address());
 
 				if (REL::Module::IsAE())
-					stl::write_thunk_jump<WorldCellLookupAt>(RELOCATION_ID(13549, 13641).address());
+					stl::write_thunk_jump<WorldCellLookupAt>(REL::ID(13641).address());
 			}
 
 			REL::safe_write(RELOCATION_ID(38141, 39098).address(), REL::RET);
@@ -442,7 +445,7 @@ namespace GrassControl
 
 			{
 				const auto worker = RELOCATION_ID(18137, 18527).address();
-				// AE branches to coordinate tasks before the cell call, so replace that gate
+				// Replace the AE gate before coordinate tasks bypass the cell call
 				const auto addr = worker + REL::Relocate(0x17, 0x1B, 0x17);
 
 				struct CellLoadDispatchPatch : CodeGenerator
@@ -794,6 +797,45 @@ namespace GrassControl
 
 	namespace Generation
 	{
+		struct LooseFileStream_DoWrite
+		{
+			static RE::BSResource::ErrorCode thunk(const RE::BSResource::Stream* a_this, const void* a_buffer, std::uint64_t a_toWrite, std::uint64_t& a_written)
+			{
+				const auto result = func(a_this, a_buffer, a_toWrite, a_written);
+				auto& write = GidFileCache::cacheWrite;
+				if (write.attempted && (!write.stream || write.stream == a_this)) {
+					write.stream = a_this;
+					write.position += a_written;
+					write.size = std::max(write.size, write.position);
+					write.failed |= result != RE::BSResource::ErrorCode::kNone || a_written != a_toWrite;
+				}
+
+				return result;
+			}
+
+			inline static REL::Relocation<decltype(thunk)> func;
+		};
+
+		// Seeks can rewrite earlier bytes, so the file ends at the furthest write
+		struct LooseFileStream_DoSeek
+		{
+			static RE::BSResource::ErrorCode thunk(const RE::BSResource::Stream* a_this, std::uint64_t a_toSeek, RE::BSResource::SeekMode a_mode, std::uint64_t& a_sought)
+			{
+				const auto result = func(a_this, a_toSeek, a_mode, a_sought);
+				auto& write = GidFileCache::cacheWrite;
+				if (write.attempted && write.stream == a_this) {
+					if (result == RE::BSResource::ErrorCode::kNone)
+						write.position = a_sought;
+					else
+						write.failed = true;
+				}
+
+				return result;
+			}
+
+			inline static REL::Relocation<decltype(thunk)> func;
+		};
+
 		struct GrassGridRadius
 		{
 			static int thunk() { return Generation::GetGrassGridRadius(); }
@@ -805,10 +847,12 @@ namespace GrassControl
 		{
 			static int thunk(char* buffer, std::size_t capacity, const char*, const char* world, int x, int y)
 			{
-				// Use newly cached files when cells become distant
+				if (Config::GeneratingCache)
+					GidFileCache::cacheWrite.attempted = true;
+
 				DistantGrass::gridState.cacheIndex.Insert(world, x, y);
 
-				// Delete and create with the same name to avoid appending to an old cache
+				// Replace existing cache files instead of appending
 				return func(buffer, capacity, "Grass\\%sx%04dy%04d.cgid", world, x, y);
 			}
 
@@ -849,8 +893,12 @@ namespace GrassControl
 
 			stl::write_thunk_call<PathFileNameSave>(RELOCATION_ID(15204, 15372).address() + stl::relocate_runtime(0x65A, 0x656, 0x65A, 0x666));
 
-			if (Config::GeneratingCache)
+			if (Config::GeneratingCache) {
+				REL::Relocation<std::uintptr_t> vtable{ RE::BSResource::LooseFileStream::VTABLE[REL::Relocate(0, 1, 0)] };
+				LooseFileStream_DoWrite::func = vtable.write_vfunc(0x7, LooseFileStream_DoWrite::thunk);
+				LooseFileStream_DoSeek::func = vtable.write_vfunc(0x8, LooseFileStream_DoSeek::thunk);
 				stl::write_thunk_call<GrassCountIncrement>(RELOCATION_ID(13190, 13335).address() + REL::Relocate(0xD40 - 0xC70, 0xD0, 0xD40 - 0xC70));
+			}
 		}
 
 		void ApplyPatches()

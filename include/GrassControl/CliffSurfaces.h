@@ -1,21 +1,130 @@
 #pragma once
 
 #include "GrassControl/Engine.h"
+#include "GrassControl/SceneGeometry.h"
+#include "GrassControl/Util.h"
 
 namespace GrassControl::CliffSurfaces
 {
 	struct Surface
 	{
-		RE::NiPoint3 center;
-		float radius;
-		RE::FormID object;
-		std::string texture;
+		std::shared_ptr<const SceneGeometry::TriangleMesh> mesh;
+		// Empty when mesh vertices are already in world space
+		std::optional<RE::NiTransform> transform;
+		RE::TESLandTexture* texture = nullptr;
+		bool opaque = true;
+		RE::FormID base = 0;
+		RE::FormID reference = 0;
+		// Maximum overlay thickness that allows grass
+		float overlap = 0.0f;
+		// Opaque geometry that can support grass
+		bool solid = true;
 	};
 
-	inline std::mutex mutex;
-	inline std::unordered_map<RE::FormID, std::vector<Surface>> cells;
+	// Index cliff triangles by ground-plane tile
+	class Grid
+	{
+	public:
+		inline static constexpr float PatchSize = 128.0f;
+
+		struct Area
+		{
+			RE::TESLandTexture* texture;
+			std::vector<RE::NiPoint2> patches;
+		};
+
+		struct Sample
+		{
+			RE::NiPoint3 position;
+			RE::NiPoint3 normal;
+			RE::FormID base = 0;
+			RE::FormID reference = 0;
+		};
+
+		struct Footing
+		{
+			float reach;
+			float drop;
+			float minSlope;
+			float maxSlope;
+
+			bool Allows(const RE::NiPoint3& normal) const { return normal.z >= minSlope && normal.z <= maxSlope; }
+		};
+
+		explicit Grid(std::span<const Surface> source = {});
+
+		const std::vector<Area>& Areas() const { return areas; }
+		// Topmost upward face at a point, if it carries the texture
+		std::optional<Sample> SampleAt(float x, float y, RE::TESLandTexture* texture) const;
+		// Move poorly supported samples toward the grid square center
+		std::optional<Sample> Settle(const Sample& sample, const RE::NiPoint2& center, float step, RE::TESLandTexture* texture, const Footing& footing) const;
+
+	private:
+		struct SurfaceInfo
+		{
+			RE::TESLandTexture* texture = nullptr;
+			RE::FormID base = 0;
+			RE::FormID reference = 0;
+			float overlap = 0.0f;
+			bool opaque = true;
+			bool solid = true;
+		};
+
+		struct Triangle
+		{
+			std::optional<float> HeightAt(float x, float y) const;
+
+			RE::NiPoint3 point;
+			RE::NiPoint3 u;
+			RE::NiPoint3 v;
+			RE::NiPoint3 normal;
+			float inverseDet;
+			std::uint32_t surface;
+		};
+
+		std::array<std::span<const std::uint32_t>, 2> TrianglesAt(float x, float y) const;
+		bool SupportedAt(float x, float y, RE::TESLandTexture* texture, float low, float high) const;
+		// Return outer misses, or nullopt if support is insufficient
+		std::optional<int> SupportMisses(const Sample& sample, const Footing& footing, RE::TESLandTexture* texture, int maxMisses = 1) const;
+
+		std::vector<SurfaceInfo> surfaces;
+		std::vector<Triangle> triangles;
+		std::vector<Area> areas;
+		std::vector<std::uint32_t> offsets;
+		std::vector<std::uint32_t> indices;
+		std::vector<std::uint32_t> wideTriangles;
+		RE::NiPoint2 origin{};
+		float tileSize = 16.0f;
+		std::uint32_t columns = 0;
+		std::uint32_t rows = 0;
+	};
+
+	struct TextureIndex
+	{
+		std::unordered_map<std::string, RE::TESLandTexture*> byPath;
+		std::unordered_map<std::string, RE::TESLandTexture*> byStem;
+
+		RE::TESLandTexture* Find(std::string_view texturePath) const;
+	};
 
 	inline constexpr std::uint32_t MaxNodesPerCliff = 4096;
+
+	inline std::mutex mutex;
+	inline std::unordered_map<RE::FormID, std::shared_ptr<const Grid>> cells;
+	inline std::unordered_map<RE::FormID, std::shared_future<std::shared_ptr<const Grid>>> pendingCells;
+	inline std::mutex unmatchedMutex;
+	inline std::unordered_set<std::string> unmatched;
+
+	inline const char* GetDiffusePath(RE::BSLightingShaderProperty* property)
+	{
+		if (auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(property->material); material && material->textureSet) {
+			if (const char* path = material->textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse); path && *path)
+				return path;
+		}
+
+		const auto* texture = property->GetBaseTexture();
+		return texture && !texture->name.empty() ? texture->name.c_str() : nullptr;
+	}
 
 	inline RE::BSLightingShaderProperty* GetSurfaceShader(RE::BSGeometry& geometry)
 	{
@@ -33,13 +142,9 @@ namespace GrassControl::CliffSurfaces
 		return alpha && alpha->GetAlphaBlending() && !alpha->GetAlphaTesting() ? nullptr : property;
 	}
 
-	inline std::mutex unmatchedMutex;
-	inline std::unordered_set<std::string> unmatched;
-
 	inline std::string NormalizeTexturePath(std::string_view path)
 	{
-		std::string result(path);
-		std::ranges::transform(result, result.begin(), [](unsigned char c) { return c == '/' ? '\\' : static_cast<char>(std::tolower(c)); });
+		std::string result = Util::StringHelpers::NormalizePath(path);
 
 		for (const std::string_view prefix : { "data\\", "textures\\" }) {
 			if (result.starts_with(prefix))
@@ -58,106 +163,11 @@ namespace GrassControl::CliffSurfaces
 		return slash == std::string_view::npos ? normalized : normalized.substr(slash + 1);
 	}
 
-	inline bool IsNoGrassVariant(RE::TESLandTexture* texture)
-	{
-		const auto* retainedID = texture->GetFormEditorID();
-		std::string editorID = retainedID ? retainedID : "";
-		// LTEX does not retain its editor ID, so read EDID from the plugin
-		if (editorID.empty()) {
-			for (auto* source : { texture->GetFile(), texture->GetFile(0) }) {
-				if (!source)
-					continue;
+	bool IsNoGrassVariant(RE::TESLandTexture* texture);
 
-				auto* file = source->Duplicate();
-				if (!file || !file->SeekForm(texture) || !file->SeekNextSubrecordType(0x44494445))  // EDID
-					continue;
+	const TextureIndex& GetTextureIndex();
 
-				editorID.resize(file->GetCurrentSubRecordSize());
-
-				if (!file->ReadData(editorID.data(), static_cast<std::uint32_t>(editorID.size())))
-					editorID.clear();
-
-				if (!editorID.empty())
-					break;
-			}
-		}
-
-		std::ranges::transform(editorID, editorID.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-		return editorID.find("nograss") != std::string::npos;
-	}
-
-	struct TextureIndex
-	{
-		std::unordered_map<std::string, RE::TESLandTexture*> byPath;
-		std::unordered_map<std::string, RE::TESLandTexture*> byStem;
-
-		RE::TESLandTexture* Find(std::string_view texturePath) const
-		{
-			const auto path = NormalizeTexturePath(texturePath);
-			const auto exact = byPath.find(path);
-
-			if (exact != byPath.end()) {
-				auto& grass = RE::GetGrassList(exact->second);
-				// An empty seasonal swap must not fall back to another texture's grass.
-				if (!grass.empty() || std::addressof(grass) != std::addressof(exact->second->textureGrassList))
-					return exact->second;
-			}
-
-			if (const auto it = byStem.find(std::string(FileStem(path))); it != byStem.end())
-				return it->second;
-
-			return exact != byPath.end() ? exact->second : nullptr;
-		}
-	};
-
-	inline const TextureIndex& GetTextureIndex()
-	{
-		static const TextureIndex index = [] {
-			TextureIndex result;
-			auto* data = RE::TESDataHandler::GetSingleton();
-			std::unordered_map<const RE::TESFile*, std::size_t> loadOrder;
-			std::unordered_map<RE::TESLandTexture*, bool> noGrassVariants;
-
-			for (const auto* file : data->files)
-				loadOrder.emplace(file, loadOrder.size() + 1);
-
-			const auto priority = [&](RE::TESLandTexture* texture) {
-				const auto it = loadOrder.find(texture->GetFile());
-				const auto [variant, inserted] = noGrassVariants.try_emplace(texture);
-				if (inserted)
-					variant->second = IsNoGrassVariant(texture);
-
-				// Overrides can add grass to a NoGrass variant
-				return std::tuple{ !texture->textureGrassList.empty(), !variant->second, it != loadOrder.end() ? it->second : 0 };
-			};
-
-			const auto add = [&](auto& entries, std::string key, RE::TESLandTexture* texture) {
-				auto& match = entries[std::move(key)];
-				if (!match || priority(texture) > priority(match))
-					match = texture;
-			};
-
-			for (auto* landTexture : data->GetFormArray<RE::TESLandTexture>()) {
-				if (!landTexture || landTexture->IsDeleted() || !landTexture->textureSet)
-					continue;
-
-				const char* diffuse = landTexture->textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse);
-				if (!diffuse || !*diffuse)
-					continue;
-
-				auto path = NormalizeTexturePath(diffuse);
-				add(result.byStem, std::string(FileStem(path)), landTexture);
-				add(result.byPath, std::move(path), landTexture);
-			}
-
-			logger::info("Indexed {} landscape textures for cliff tops", result.byPath.size());
-			return result;
-		}();
-
-		return index;
-	}
-
-	std::vector<Surface> Get(RE::TESObjectCELL* cell);
+	std::shared_ptr<const Grid> Get(RE::TESObjectCELL* cell);
 
 	void Forget(RE::FormID cell);
 

@@ -16,13 +16,6 @@ namespace GrassControl::DistantGrass
 		PhysicsRaycast::GetSingleton();
 	}
 
-	static bool UseGrassWorkers(const RE::BGSGrassManager* manager, RE::TESObjectCELL* cell)
-	{
-		// Cell workers need extended-grid tracking, otherwise use the native task queue
-		return gridState.cellGrid && Config::ThreadedGrassPlacement && !Config::OnlyLoadFromCache && manager && !manager->generateGrassDataFiles && !Config::GeneratingCache &&
-		       cell && cell->GetCoordinates();
-	}
-
 	// Caller holds grassCreateLock
 	static std::vector<RE::CellGrassData*> TakeGrassHandles(RE::TESObjectCELL* cell)
 	{
@@ -35,7 +28,7 @@ namespace GrassControl::DistantGrass
 		return handles;
 	}
 
-	// Native removal frees the entire list, so keep retained handles out of it
+	// Native removal frees all attached handles
 	static void ReplaceGrassHandles(RE::BGSGrassManager* manager, RE::TESObjectCELL* cell, const std::vector<RE::CellGrassData*>& drop, const std::vector<RE::CellGrassData*>& keep)
 	{
 		const auto attach = [&](const std::vector<RE::CellGrassData*>& handles) {
@@ -58,6 +51,122 @@ namespace GrassControl::DistantGrass
 			attach(keep);
 	}
 
+	static bool HasFinishedFading(const RE::TESObjectCELL& cell)
+	{
+		const auto* data = cell.extraList.GetByType<RE::ExtraCellGrassData>();
+		if (!data)
+			return true;
+
+		for (const auto* handle : data->grassHandles) {
+			if (!handle)
+				continue;
+
+			const auto groups = handle->instanceGroupIndicies.size();
+			if (handle->instanceGroupFadeAlphas.size() < groups ||
+				!std::ranges::all_of(handle->instanceGroupFadeAlphas, [](float alpha) { return alpha >= 1.0f; })) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	// Caller holds grassCreateLock
+	static void SwapCellGrass(RE::BGSGrassManager* manager, RE::TESObjectCELL* cell, bool* abort)
+	{
+		auto& state = GetCreationState();
+		ReattachRetiredGrass(cell);
+		{
+			std::scoped_lock retiredLock(state.retiredMutex);
+			auto& retired = state.retiredGrass[cell];
+			retired.entries = TakeGrassHandles(cell);
+			retired.deadline = std::chrono::steady_clock::now() + RetiredGrassTimeout;
+		}
+
+		manager->AddCellGrass(cell, abort);
+		if (*abort)
+			ReattachRetiredGrass(cell);
+
+		state.swaps.fetch_add(1, std::memory_order_relaxed);
+	}
+
+	void ReattachRetiredGrass(RE::TESObjectCELL* cell)
+	{
+		auto& state = GetCreationState();
+		RetiredGrass retired;
+		{
+			std::scoped_lock retiredLock(state.retiredMutex);
+			const auto it = state.retiredGrass.find(cell);
+			if (it == state.retiredGrass.end())
+				return;
+
+			retired = std::move(it->second);
+			state.retiredGrass.erase(it);
+		}
+
+		ReplaceGrassHandles(RE::BGSGrassManager::GetSingleton(), cell, {}, retired.entries);
+	}
+
+	void RetireReplacedGrass()
+	{
+		auto& state = GetCreationState();
+		std::vector<RE::TESObjectCELL*> cells;
+		{
+			std::scoped_lock retiredLock(state.retiredMutex);
+			for (const auto& entry : state.retiredGrass)
+				cells.push_back(entry.first);
+		}
+
+		const auto now = std::chrono::steady_clock::now();
+		for (auto* cell : cells) {
+			CellHolder holder;
+			{
+				// Grass tasks may still be using the cell lists
+				std::unique_lock lock(gridState.cellMapMutex, std::try_to_lock);
+				if (!lock)
+					return;
+
+				const auto info = gridState.cellGrid ? gridState.cellGrid->FindByCell(cell) : nullptr;
+				if (!info || info->cell != cell || info->queued)
+					continue;
+
+				holder = TryHoldTrackedCell(cell);
+				if (!holder)
+					continue;
+			}
+
+			RE::BSSpinLockGuard grassLock(cell->grassCreateLock);
+			RetiredGrass retired;
+			{
+				std::scoped_lock retiredLock(state.retiredMutex);
+				const auto it = state.retiredGrass.find(cell);
+				if (it == state.retiredGrass.end())
+					continue;
+
+				if (!HasFinishedFading(*cell) && now < it->second.deadline)
+					continue;
+
+				retired = std::move(it->second);
+				state.retiredGrass.erase(it);
+			}
+
+			ReplaceGrassHandles(RE::BGSGrassManager::GetSingleton(), cell, retired.entries, TakeGrassHandles(cell));
+		}
+	}
+
+	static bool UseGrassWorkers(const RE::BGSGrassManager* manager, RE::TESObjectCELL* cell)
+	{
+		// Cell workers require extended-grid tracking
+		return gridState.cellGrid && Config::ThreadedGrassPlacement && !Config::OnlyLoadFromCache &&
+		       manager && !manager->generateGrassDataFiles && !Config::GeneratingCache &&
+		       cell && cell->GetCoordinates();
+	}
+
+	static void ReleaseTask(bool* abort)
+	{
+		GrassTasks::FromCancel(abort)->DecRefCount();
+	}
+
 	static void UpdateCellGrass(RE::BGSGrassManager* manager, RE::TESObjectCELL* cell, bool* abort)
 	{
 		const auto holder = TryHoldTrackedCell(cell);
@@ -68,10 +177,16 @@ namespace GrassControl::DistantGrass
 		if (*abort)
 			return;
 
-		const auto info = gridState.cellGrid ? gridState.cellGrid->FindByCell(cell) : nullptr;
-		if (!info) {
+		const auto abandonTask = [&](CellInfo* info) {
+			if (info)
+				info->ClearTask();
 			lock.unlock();
 			ClearCellAddGrassTask(cell, abort);
+		};
+
+		const auto info = gridState.cellGrid ? gridState.cellGrid->FindByCell(cell) : nullptr;
+		if (!info) {
+			abandonTask(nullptr);
 			return;
 		}
 
@@ -80,68 +195,50 @@ namespace GrassControl::DistantGrass
 		const auto build = BuildState(wanted, *cell);
 		const auto generation = info->taskGeneration;
 		if (wanted == GrassState::None || have == build || have == GrassState::Active || *abort || !IsValidLoadedCell(cell, wanted == GrassState::Active)) {
-			info->ClearTask();
-			lock.unlock();
-			ClearCellAddGrassTask(cell, abort);
+			abandonTask(info.get());
 			return;
 		}
 
 		const bool fromCache = globals::AllowLoadGrass() && gridState.cacheIndex.Contains(*cell);
 		const bool requireCollision = build == GrassState::Active && GrassPatchCreation::NeedsCollision(manager, fromCache);
-		// Native placement can enter loader callbacks that need the map lock
+
+		// Collect without cellMapMutex and before taking grassCreateLock
 		lock.unlock();
 		GrassPatchCreation patchCreation(cell, abort);
 		const auto cliffSurfaces = patchCreation.CollectCliffSurfaces();
+
+		// The task may have changed while collecting surfaces
 		RE::BSSpinLockGuard grassLock(cell->grassCreateLock);
 		lock.lock();
-		if (!gridState.cellGrid || gridState.cellGrid->FindByCell(cell) != info || info->cell != cell || info->taskGeneration != generation || *abort) {
-			if (info->cell == cell && info->taskGeneration == generation)
-				info->ClearTask();
-
-			lock.unlock();
-			ClearCellAddGrassTask(cell, abort);
+		const bool sameTask = info->cell == cell && info->taskGeneration == generation;
+		if (!gridState.cellGrid || gridState.cellGrid->FindByCell(cell) != info || !sameTask || *abort) {
+			abandonTask(sameTask ? info.get() : nullptr);
 			return;
 		}
+
 		if (build == GrassState::Active && !patchCreation.PrepareCell(manager, fromCache)) {
-			info->ClearTask();
-			lock.unlock();
+			abandonTask(info.get());
 			PhysicsRaycast::GetSingleton().DeferCell(cell);
-			ClearCellAddGrassTask(cell, abort);
 			return;
 		}
 		lock.unlock();
 
-		patchCreation.PrepareSmooth(manager, fromCache);
-
 		const auto unavailableBefore = PhysicsRaycast::UnavailableQueries();
-		if (have == GrassState::None) {
-			manager->AddCellGrass(cell, abort);
-		} else {
-			auto& state = GetCreationState();
-			ReattachRetiredGrass(cell);
-			{
-				std::scoped_lock retiredLock(state.retiredMutex);
-				auto& retired = state.retiredGrass[cell];
-				retired.entries = TakeGrassHandles(cell);
-				retired.deadline = std::chrono::steady_clock::now() + RetiredGrassTimeout;
-			}
-			manager->AddCellGrass(cell, abort);
-			if (*abort)
-				ReattachRetiredGrass(cell);
-			state.swaps.fetch_add(1, std::memory_order_relaxed);
-		}
+		patchCreation.PlaceGrass(manager, fromCache, cliffSurfaces.get(), [&] {
+			if (have == GrassState::None)
+				manager->AddCellGrass(cell, abort);
+			else
+				SwapCellGrass(manager, cell, abort);
+		});
 
-		GrassPatchCreation::ReleaseNativePlacement();
-		if (!*abort)
-			patchCreation.AddCliffGrass(manager, cliffSurfaces);
-
-		// Retry if collision disappeared during placement and left grass unfiltered
+		// Retry if collision became unavailable during placement
 		const bool unfiltered = requireCollision && PhysicsRaycast::UnavailableQueries() != unavailableBefore;
 		lock.lock();
 		if (info->cell == cell && info->taskGeneration == generation) {
 			info->ClearTask();
-			info->have = *abort ? have : unfiltered ? GrassState::Lod :
-			                                          build;
+			info->have = *abort     ? have :
+			             unfiltered ? GrassState::Lod :
+			                          build;
 		}
 		lock.unlock();
 
@@ -164,25 +261,94 @@ namespace GrassControl::DistantGrass
 			gridState.cellGrid->UpdateDistantCells(RE::TES::GetSingleton());
 	}
 
-	static void ReleaseTask(bool* abort)
+	void QueueGrassCreation(RE::TESObjectCELL* cell)
 	{
-		GrassTasks::FromCancel(abort)->DecRefCount();
+		CellHolder holder;
+		if (gridState.cellGrid) {
+			holder = TryHoldTrackedCell(cell);
+			if (!holder)
+				return;
+		}
+
+		auto* manager = RE::BGSGrassManager::GetSingleton();
+
+		if (!UseGrassWorkers(manager, cell)) {
+			RE::BSSpinLockGuard taskLock(cell->grassTaskLock);
+			RE::AddCellGrassTask::CreateGrassLoadTaskForCell(cell);
+
+			return;
+		}
+
+		// Keep a native task for cancellation while bypassing the IOManager queue
+		RE::NiPointer<RE::AddCellGrassTask> task;
+		{
+			RE::BSSpinLockGuard taskLock(cell->grassTaskLock);
+			if (GrassTasks::Get(cell))
+				return;
+
+			task = GrassTasks::Create(cell);
+			if (!task)
+				return;
+
+			GrassTasks::Set(cell, task.get());
+		}
+
+		GetCreationState().modelPrefetch.Request(cell);
+
+		if (!GetCreationState().workers.Submit(manager, cell, &task->GetRuntimeData().cancel, holder)) {
+			RE::BSSpinLockGuard taskLock(cell->grassTaskLock);
+
+			if (!task->GetRuntimeData().cancel && GrassTasks::Get(cell) == task) {
+				GrassTasks::Set(cell, nullptr);
+				RE::AddCellGrassTask::CreateGrassLoadTaskForCell(cell);
+			}
+		}
 	}
 
-	// A shape's staging buffer belongs to the thread that starts the build
-	std::int64_t GrassWorkers::GrassBlockOf(const RE::TESObjectCELL* cell) const
+	void OnGrassCreated(RE::BGSGrassManager* manager, RE::TESObjectCELL* cell, bool* abort)
 	{
-		const auto* coordinates = cell ? const_cast<RE::TESObjectCELL*>(cell)->GetCoordinates() : nullptr;
-		if (!coordinates)
-			return INT64_MIN;
+		if (!cell)
+			return;
 
-		return (static_cast<std::int64_t>(GrassPatchCreation::ShapeCoordinate(coordinates->cellX)) << 32) | static_cast<std::uint32_t>(GrassPatchCreation::ShapeCoordinate(coordinates->cellY));
+		// Discard stand-in cells on aborted loads
+		if (gridState.cacheOnlyCells) {
+			gridState.cacheOnlyCells->Load(cell);
+			return;
+		}
+
+		auto holder = TryHoldTrackedCell(cell);
+		if (!holder)
+			return;
+
+		if (abort && *abort)
+			return;
+
+		if (abort && UseGrassWorkers(manager, cell)) {
+			if (GetCreationState().workers.Submit(manager, cell, abort, holder))
+				return;
+
+			if (*abort)
+				return;
+		}
+
+		auto& workers = GetCreationState().workers;
+		const auto block = workers.AcquireBlock(cell);
+		const stl::scope_exit releaseBlock([&] { workers.ReleaseBlock(block); });
+		holder = {};
+
+		bool none = false;
+		BuildCellGrass(manager, cell, abort ? abort : &none);
+	}
+
+	void ReportStatistics()
+	{
+		logger::info("Grass swaps: {}", GetCreationState().swaps.load());
 	}
 
 	GrassWorkers::~GrassWorkers()
 	{
 		{
-			std::scoped_lock lock(mutex);
+			std::scoped_lock lock(queueMutex);
 			stopping = true;
 		}
 
@@ -191,38 +357,39 @@ namespace GrassControl::DistantGrass
 			ReleaseTask(job.abort);
 	}
 
-	bool GrassWorkers::Dispatch()
+	// Staging buffers belong to the thread that starts the build
+	std::int64_t GrassWorkers::GrassBlockOf(const RE::TESObjectCELL* cell) const
 	{
-		while (!stopping && callbacks < ThreadCount && callbacks < jobs.size() + static_cast<std::size_t>(running.load(std::memory_order_relaxed))) {
-			++callbacks;
-			try {
-				arena.enqueue(tasks.defer([this] { Work(); }));
-			} catch (const std::bad_alloc&) {
-				--callbacks;
-				break;
-			}
-		}
+		const auto* coordinates = cell ? const_cast<RE::TESObjectCELL*>(cell)->GetCoordinates() : nullptr;
+		if (!coordinates)
+			return INT64_MIN;
 
-		if (!stopping && !callbacks && !jobs.empty()) {
-			++callbacks;
-			return true;
-		}
+		return static_cast<std::int64_t>(Util::PackCellKey64(
+			GrassPatchCreation::ShapeCoordinate(coordinates->cellX),
+			GrassPatchCreation::ShapeCoordinate(coordinates->cellY)));
+	}
 
-		return false;
+	std::int64_t GrassWorkers::AcquireBlock(const RE::TESObjectCELL* cell)
+	{
+		const auto block = GrassBlockOf(cell);
+		std::unique_lock lock(blockMutex);
+		blockReleased.wait(lock, [&] { return !busyBlocks.contains(block); });
+		busyBlocks.insert(block);
+		return block;
 	}
 
 	void GrassWorkers::ReleaseBlock(std::int64_t block)
 	{
 		bool runInline;
 		{
-			std::scoped_lock lock(mutex, blockMutex);
+			std::scoped_lock lock(queueMutex, blockMutex);
 			busyBlocks.erase(block);
-			runInline = Dispatch();
+			runInline = EnsureWorkersRunning();
 		}
 
 		blockReleased.notify_all();
 		if (runInline)
-			Work();
+			WorkerLoop();
 	}
 
 	bool GrassWorkers::Submit(RE::BGSGrassManager* manager, RE::TESObjectCELL* cell, bool* abort, CellHolder& holder)
@@ -241,27 +408,47 @@ namespace GrassControl::DistantGrass
 		});
 
 		try {
-			std::scoped_lock lock(mutex);
+			std::scoped_lock lock(queueMutex);
 			if (stopping)
 				return false;
 
 			jobs.push_back({ manager, cell, abort, GrassBlockOf(cell), coordinates->cellX, coordinates->cellY });
 			submitted = true;
-			runInline = Dispatch();
-
+			runInline = EnsureWorkersRunning();
 		} catch (const std::bad_alloc&) {
 			return false;
 		}
 
-		// Release the cell before inline work enters the loader to stream other cells
+		// Release the cell before inline work loads other cells
 		holder = {};
 		if (runInline)
-			Work();
+			WorkerLoop();
 
 		return true;
 	}
 
-	std::optional<GrassWorkers::Job> GrassWorkers::Take()
+	bool GrassWorkers::EnsureWorkersRunning()
+	{
+		const auto totalWork = jobs.size() + static_cast<std::size_t>(running.load(std::memory_order_relaxed));
+		while (!stopping && scheduledWorkers < ThreadCount && scheduledWorkers < totalWork) {
+			++scheduledWorkers;
+			try {
+				arena.enqueue(tasks.defer([this] { WorkerLoop(); }));
+			} catch (const std::bad_alloc&) {
+				--scheduledWorkers;
+				break;
+			}
+		}
+
+		if (!stopping && scheduledWorkers == 0 && !jobs.empty()) {
+			++scheduledWorkers;
+			return true;
+		}
+
+		return false;
+	}
+
+	std::optional<GrassWorkers::Job> GrassWorkers::TakeReadyJob()
 	{
 		const auto* tes = RE::TES::GetSingleton();
 		const int centerX = tes ? tes->currentGridX : 0;
@@ -290,29 +477,29 @@ namespace GrassControl::DistantGrass
 		return job;
 	}
 
-	std::optional<GrassWorkers::Job> GrassWorkers::Next()
+	std::optional<GrassWorkers::Job> GrassWorkers::DequeueNextJob()
 	{
-		std::scoped_lock lock(mutex);
+		std::scoped_lock lock(queueMutex);
 		std::optional<Job> job;
 		if (!stopping && !jobs.empty()) {
 			try {
-				job = Take();
+				job = TakeReadyJob();
 			} catch (const std::bad_alloc&) {
-				// Take the unreserved job so it can be deferred after releasing the queue lock
+				// Retry this job after releasing queueMutex
 				job = jobs.front();
 				job->reserved = false;
 				jobs.pop_front();
 			}
 		}
 
-		// Clear the callback count under the queue lock so later submissions can dispatch
+		// Update under queueMutex so new submissions can start workers
 		if (!job)
-			--callbacks;
+			--scheduledWorkers;
 
 		return job;
 	}
 
-	void GrassWorkers::Run(const Job& job)
+	void GrassWorkers::RunJob(const Job& job)
 	{
 		const stl::scope_exit finish([&] {
 			ReleaseTask(job.abort);
@@ -334,7 +521,7 @@ namespace GrassControl::DistantGrass
 			DeferUnbuilt(job);
 	}
 
-	// Keep the last completed state if rebuilding fails
+	// Keep existing grass if the rebuild fails
 	void GrassWorkers::DeferUnbuilt(const Job& job)
 	{
 		const auto holder = TryHoldTrackedCell(job.cell);
@@ -352,32 +539,24 @@ namespace GrassControl::DistantGrass
 		info->ClearTask();
 		gridState.cellGrid->RetryDistantCell(info->x, info->y);
 		lock.unlock();
+
 		ClearCellAddGrassTask(job.cell, job.abort);
 		auto& physics = PhysicsRaycast::GetSingleton();
 		physics.DeferCell(job.cell);
 		physics.ReportAllocationFailure();
 	}
 
-	void GrassWorkers::Work()
+	void GrassWorkers::WorkerLoop()
 	{
 		try {
 			PhysicsRaycast::EnsureThreadMemory();
-			while (const auto job = Next())
-				Run(*job);
+			while (const auto job = DequeueNextJob())
+				RunJob(*job);
 		} catch (...) {
-			std::scoped_lock lock(mutex);
-			--callbacks;
+			std::scoped_lock lock(queueMutex);
+			--scheduledWorkers;
 			throw;
 		}
-	}
-
-	std::int64_t GrassWorkers::AcquireBlock(const RE::TESObjectCELL* cell)
-	{
-		const auto block = GrassBlockOf(cell);
-		std::unique_lock lock(blockMutex);
-		blockReleased.wait(lock, [&] { return !busyBlocks.contains(block); });
-		busyBlocks.insert(block);
-		return block;
 	}
 
 	void GrassModelPrefetch::Request(RE::TESObjectCELL* cell)
@@ -388,7 +567,7 @@ namespace GrassControl::DistantGrass
 			return;
 
 		std::vector<const char*> models;
-		const auto add = [&](RE::TESLandTexture* texture) {
+		const auto collectFromTexture = [&](RE::TESLandTexture* texture) {
 			if (!texture)
 				return;
 
@@ -400,11 +579,11 @@ namespace GrassControl::DistantGrass
 		};
 
 		for (auto* texture : data->defQuadTextures)
-			add(texture);
+			collectFromTexture(texture);
 
 		for (const auto& quadrant : data->quadTextures) {
 			for (auto* texture : quadrant)
-				add(texture);
+				collectFromTexture(texture);
 		}
 
 		bool queued = false;
@@ -455,7 +634,7 @@ namespace GrassControl::DistantGrass
 				requestGeneration = generation;
 			}
 
-			// The model cache is thread-safe and does not need the grass lock
+			// The model cache does not require the grass lock
 			const auto modelKey = RE::MakeGrassModelKey(modelPath.c_str());
 			auto* modelEntry = RE::DemandGrassModel(modelKey);
 			if (!modelEntry)
@@ -499,7 +678,7 @@ namespace GrassControl::DistantGrass
 		if (!shard)
 			return nullptr;
 
-		// Shards need kAlwaysDraw because their bounds are not maintained
+		// Shard bounds are not updated, so disable node culling
 		shard->GetFlags().set(RE::NiAVObject::Flag::kAlwaysDraw);
 		shard->world = root->world;
 		attachChild(root, shard.get(), true);
@@ -515,7 +694,7 @@ namespace GrassControl::DistantGrass
 
 		std::scoped_lock lock(mutex);
 		if (auto* shard = FreeShard(root))
-			attachChild(shard, child, true);  // Reuse detached slots to stay within ShardCapacity
+			attachChild(shard, child, true);  // Reuse empty slots to stay within ShardCapacity
 		else
 			attachChild(node, child, firstAvail);
 	}
@@ -534,155 +713,5 @@ namespace GrassControl::DistantGrass
 	void GrassNodeShards::DetachChild(RE::NiNode* node, RE::NiAVObject* child)
 	{
 		detachChild(Owner(node, child), child);
-	}
-
-	void ReattachRetiredGrass(RE::TESObjectCELL* cell)
-	{
-		auto& state = GetCreationState();
-		RetiredGrass retired;
-		{
-			std::scoped_lock retiredLock(state.retiredMutex);
-			const auto it = state.retiredGrass.find(cell);
-			if (it == state.retiredGrass.end())
-				return;
-
-			retired = std::move(it->second);
-			state.retiredGrass.erase(it);
-		}
-
-		ReplaceGrassHandles(RE::BGSGrassManager::GetSingleton(), cell, {}, retired.entries);
-	}
-
-	void RetireReplacedGrass()
-	{
-		auto& state = GetCreationState();
-		std::vector<RE::TESObjectCELL*> cells;
-		{
-			std::scoped_lock retiredLock(state.retiredMutex);
-			for (const auto& entry : state.retiredGrass)
-				cells.push_back(entry.first);
-		}
-
-		const auto now = std::chrono::steady_clock::now();
-		for (auto* cell : cells) {
-			CellHolder holder;
-			{
-				// Queued and running grass tasks still own the cell's lists
-				std::unique_lock lock(gridState.cellMapMutex, std::try_to_lock);
-				if (!lock)
-					return;
-				const auto info = gridState.cellGrid ? gridState.cellGrid->FindByCell(cell) : nullptr;
-				if (!info || info->cell != cell || info->queued)
-					continue;
-				holder = TryHoldTrackedCell(cell);
-				if (!holder)
-					continue;
-			}
-
-			RE::BSSpinLockGuard grassLock(cell->grassCreateLock);
-			RetiredGrass retired;
-			{
-				std::scoped_lock retiredLock(state.retiredMutex);
-				const auto it = state.retiredGrass.find(cell);
-				if (it == state.retiredGrass.end())
-					continue;
-
-				bool faded = true;
-				if (const auto* data = cell->extraList.GetByType<RE::ExtraCellGrassData>()) {
-					for (const auto* handle : data->grassHandles) {
-						const auto groups = handle ? handle->instanceGroupIndicies.size() : 0;
-						faded &= !handle || (handle->instanceGroupFadeAlphas.size() >= groups &&
-												std::ranges::all_of(handle->instanceGroupFadeAlphas, [](float alpha) { return alpha >= 1.0f; }));
-					}
-				}
-				if (!faded && now < it->second.deadline)
-					continue;
-
-				retired = std::move(it->second);
-				state.retiredGrass.erase(it);
-			}
-
-			ReplaceGrassHandles(RE::BGSGrassManager::GetSingleton(), cell, retired.entries, TakeGrassHandles(cell));
-		}
-	}
-
-	void ReportStatistics()
-	{
-		logger::info("Grass swaps: {}", GetCreationState().swaps.load());
-	}
-
-	void QueueGrassCreation(RE::TESObjectCELL* cell)
-	{
-		CellHolder holder;
-		if (gridState.cellGrid) {
-			holder = TryHoldTrackedCell(cell);
-			if (!holder)
-				return;
-		}
-
-		auto* manager = RE::BGSGrassManager::GetSingleton();
-		if (!UseGrassWorkers(manager, cell)) {
-			RE::BSSpinLockGuard taskLock(cell->grassTaskLock);
-			RE::AddCellGrassTask::CreateGrassLoadTaskForCell(cell);
-			return;
-		}
-
-		// Keep a native task for cancellation while bypassing the IOManager queue
-		RE::NiPointer<RE::AddCellGrassTask> task;
-		{
-			RE::BSSpinLockGuard taskLock(cell->grassTaskLock);
-			if (GrassTasks::Get(cell))
-				return;
-
-			task = GrassTasks::Create(cell);
-			if (!task)
-				return;
-
-			GrassTasks::Set(cell, task.get());
-		}
-
-		GetCreationState().modelPrefetch.Request(cell);
-		if (!GetCreationState().workers.Submit(manager, cell, &task->GetRuntimeData().cancel, holder)) {
-			RE::BSSpinLockGuard taskLock(cell->grassTaskLock);
-			if (!task->GetRuntimeData().cancel && GrassTasks::Get(cell) == task) {
-				GrassTasks::Set(cell, nullptr);
-				RE::AddCellGrassTask::CreateGrassLoadTaskForCell(cell);
-			}
-		}
-	}
-
-	void OnGrassCreated(RE::BGSGrassManager* manager, RE::TESObjectCELL* cell, bool* abort)
-	{
-		if (!cell)
-			return;
-
-		// Aborted loads must also discard NGIO's stand-in cells
-		if (gridState.cacheOnlyCells) {
-			gridState.cacheOnlyCells->Load(cell);
-			return;
-		}
-
-		auto holder = TryHoldTrackedCell(cell);
-		if (!holder)
-			return;
-
-		if (abort && *abort)
-			return;
-
-		if (abort && UseGrassWorkers(manager, cell)) {
-			if (GetCreationState().workers.Submit(manager, cell, abort, holder))
-				return;
-
-			if (*abort)
-				return;
-		}
-
-		auto& workers = GetCreationState().workers;
-		const auto block = workers.AcquireBlock(cell);
-		const stl::scope_exit releaseBlock([&] { workers.ReleaseBlock(block); });
-		holder = {};
-
-		bool none = false;
-		BuildCellGrass(manager, cell, abort ? abort : &none);
 	}
 }

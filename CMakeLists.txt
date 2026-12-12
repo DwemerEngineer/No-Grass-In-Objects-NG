@@ -3,7 +3,7 @@ message("Using toolchain file ${CMAKE_TOOLCHAIN_FILE}.")
 
 project(
   NGIO-NG
-  VERSION 2.3.3
+  VERSION 2.4.0
   LANGUAGES CXX
 )
 
@@ -49,6 +49,7 @@ set(sources
   src/GidFileCache.cpp
   src/PhysicsRaycast.cpp
   src/RaycastHelper.cpp
+  src/SceneGeometry.cpp
   src/Profiler.cpp
   src/Util.cpp
 )

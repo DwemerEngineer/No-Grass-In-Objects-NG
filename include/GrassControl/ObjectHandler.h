@@ -4,8 +4,12 @@ namespace GrassControl
 {
 	struct CliffObject
 	{
-		const std::unordered_set<std::string> allowedShapes;
-		const std::unordered_set<std::string> blockedShapes;
+		std::unordered_set<std::string> allowedShapes;
+		std::unordered_set<std::string> blockedShapes;
+		bool slopeCheck = true;
+		float edgeDrop = 30.0f;
+		float edgeReach = 1.0f;
+		float shapeOverlap = 0.0f;
 	};
 
 	struct PartIgnoredObject

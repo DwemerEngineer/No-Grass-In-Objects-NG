@@ -21,9 +21,9 @@ namespace GrassControl::DistantGrass
 		std::call_once(scanned, [this] { Scan(); });
 
 		std::shared_lock lock(mutex);
-		const auto it = worlds.find(Lower(world));
+		const auto it = worlds.find(Util::StringHelpers::ToLower(world));
 
-		return it != worlds.end() && it->second.contains(Key(x, y));
+		return it != worlds.end() && it->second.contains(Util::PackCellCoords(x, y));
 	}
 
 	bool GrassCacheIndex::Contains(RE::TESObjectCELL& cell)
@@ -44,19 +44,7 @@ namespace GrassControl::DistantGrass
 	void GrassCacheIndex::Insert(std::string_view world, int x, int y)
 	{
 		std::unique_lock lock(mutex);
-		worlds[Lower(world)].insert(Key(x, y));
-	}
-
-	std::string GrassCacheIndex::Lower(std::string_view text)
-	{
-		std::string result(text);
-		std::ranges::transform(result, result.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-		return result;
-	}
-
-	std::uint32_t GrassCacheIndex::Key(int x, int y)
-	{
-		return static_cast<std::uint32_t>(static_cast<std::uint16_t>(x)) << 16 | static_cast<std::uint16_t>(y);
+		worlds[Util::StringHelpers::ToLower(world)].insert(Util::PackCellCoords(x, y));
 	}
 
 	void GrassCacheIndex::AddFile(std::string name)
@@ -86,7 +74,7 @@ namespace GrassControl::DistantGrass
 			x < INT16_MIN || x > INT16_MAX || y < INT16_MIN || y > INT16_MAX)
 			return;
 
-		worlds[name.substr(0, xSplit)].insert(Key(x, y));
+		worlds[name.substr(0, xSplit)].insert(Util::PackCellCoords(x, y));
 	}
 
 	void GrassCacheIndex::Scan()
@@ -97,7 +85,7 @@ namespace GrassControl::DistantGrass
 		std::error_code error;
 		for (std::filesystem::directory_iterator it(Util::Files::GamePath("Data/Grass"), error), end; !error && it != end; it.increment(error)) {
 			if (it->is_regular_file(error)) {
-				AddFile(Lower(it->path().filename().string()));
+				AddFile(Util::StringHelpers::ToLower(it->path().filename().string()));
 				++files;
 			}
 		}
@@ -194,7 +182,6 @@ namespace GrassControl::DistantGrass
 		return gridState.grassGridRadius;
 	}
 
-	// Set by LoadLand when terrain loading starts
 	static constexpr std::uint32_t LandDataLoaded = 1 << 3;
 
 	// Coordinate-created cells have no LAND form and load terrain through the worldspace
@@ -235,7 +222,7 @@ namespace GrassControl::DistantGrass
 			       std::abs(static_cast<std::int64_t>(y) - centerY) <= radius;
 		};
 
-		// The native queue merges requests by coordinates, so approaching cells need the full load even if NGIO queued them first
+		// Coordinate-matched requests merge, so approaching cells must retain the full load
 		if (needsFullCell(tes->currentGridX, tes->currentGridY) || needsFullCell(tes->currentQueuedX, tes->currentQueuedY))
 			return false;
 
@@ -371,7 +358,7 @@ namespace GrassControl::DistantGrass
 				gridState.cellGrid->RetryDistantCell(info->x, info->y);
 			}
 		}
-		// Never take the grass-task lock under the map lock, as native callers acquire them in the opposite order
+		// Native callers take the grass-task lock before the map lock
 		ClearCellAddGrassTask(cell);
 
 		if (holds)
@@ -482,8 +469,7 @@ namespace GrassControl::DistantGrass
 		std::erase_if(inFlight, [&](const auto& entry) {
 			const auto& info = entry.first;
 			if (started - entry.second > DistantCellTimeout) {
-				// Claimed tasks can be dropped before the terrain worker starts
-				// Loading workers retain their terrain until they return
+				// Claimed tasks may be dropped before the worker starts
 				if (info->AdvanceTerrain(TerrainLoad::Queued, TerrainLoad::None) || info->AdvanceTerrain(TerrainLoad::Claimed, TerrainLoad::None))
 					info->loadingTerrain = false;
 				return true;
@@ -516,7 +502,8 @@ namespace GrassControl::DistantGrass
 			auto* world = pendingWorld;
 			const auto wanted = GetWantState(*info, pendingX, pendingY, globals::GridsToLoad(), GetGrassGridRadius(), canLoadGrass, world->editorID.c_str());
 			if (auto* cell = GetCurrentWorldspaceCell(tes, world, x, y, wanted == GrassState::Active, false)) {
-				PrepareGrassTask(info, cell, wanted);
+				if (!PrepareGrassTask(info, cell, wanted))
+					continue;
 				inFlight.emplace_back(info, started);
 				lock.unlock();
 				QueueGrassCreation(cell);
@@ -673,7 +660,7 @@ namespace GrassControl::DistantGrass
 
 	std::uint64_t CacheOnlyCells::Key(RE::FormID world, int x, int y)
 	{
-		return static_cast<std::uint64_t>(world) << 32 | static_cast<std::uint32_t>(static_cast<std::uint16_t>(x)) << 16 | static_cast<std::uint16_t>(y);
+		return Util::PackWorldCell(world, x, y);
 	}
 
 	RE::TESObjectCELL* CacheOnlyCells::CreateStandIn(RE::TESWorldSpace* world, int x, int y)
@@ -741,16 +728,39 @@ namespace GrassControl::DistantGrass
 		if (!world || !coordinates)
 			return;
 
+		const auto key = Key(world->formID, coordinates->cellX, coordinates->cellY);
+		RE::TESObjectCELL* standIn = nullptr;
+		{
+			std::scoped_lock lock(gridState.cellMapMutex);
+			const auto it = cells.find(key);
+			if (it == cells.end())
+				return;
+
+			auto& entry = it->second;
+			if (entry.state == State::Loading && entry.standIn) {
+				standIn = entry.standIn;
+			} else if (entry.state != State::Loaded) {
+				Discard(entry);
+				entry.state = State::None;
+				return;
+			} else {
+				return;
+			}
+		}
+
+		// Release cellMapMutex during disk I/O to avoid blocking grid updates
+		RE::BGSGrassManager::GetSingleton()->AddCellGrassFromFile(standIn);
+
 		std::scoped_lock lock(gridState.cellMapMutex);
-		const auto it = cells.find(Key(world->formID, coordinates->cellX, coordinates->cellY));
-		if (it == cells.end())
+		const auto it = cells.find(key);
+		if (it == cells.end() || it->second.standIn != standIn)
 			return;
 
 		auto& entry = it->second;
-		if (entry.state == State::Loading && entry.standIn) {
-			RE::BGSGrassManager::GetSingleton()->AddCellGrassFromFile(entry.standIn);
+		if (entry.state == State::Loading) {
 			entry.state = State::Loaded;
-		} else if (entry.state != State::Loaded) {
+		} else if (entry.state == State::Abort) {
+			RE::BGSGrassManager::GetSingleton()->RemoveCellGrass(standIn);
 			Discard(entry);
 			entry.state = State::None;
 		}
@@ -788,6 +798,7 @@ namespace GrassControl::DistantGrass
 	{
 		std::scoped_lock lock(gridState.cellMapMutex);
 		for (auto* cell : discarded) {
+			std::destroy_at(&cell->extraList);
 			delete cell->GetRuntimeData().cellData.exterior;
 			delete[] reinterpret_cast<std::byte*>(cell);
 		}
@@ -828,7 +839,8 @@ namespace GrassControl::DistantGrass
 			if (build == GrassState::Active && !GrassPatchCreation::CanPrepareCell(manager, *cell, fromCache))
 				return false;
 
-			PrepareGrassTask(info, cell, wanted);
+			if (!PrepareGrassTask(info, cell, wanted))
+				return false;
 		} else {
 			const bool fromCache = globals::AllowLoadGrass() && gridState.cacheIndex.Contains(*cell);
 			if (!GrassPatchCreation::CanPrepareCell(manager, *cell, fromCache))

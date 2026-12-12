@@ -28,6 +28,7 @@ namespace GrassControl::Util
 					executable.resize(std::min<std::size_t>(executable.size() * 2, 32768));
 				}
 			}();
+
 			return (root / relative).lexically_normal().make_preferred();
 		}
 
@@ -38,6 +39,8 @@ namespace GrassControl::Util
 		bool CreateText(const std::filesystem::path& path, std::string_view text, std::error_code& error);
 
 		bool UpdateText(const std::filesystem::path& path, const std::function<bool(std::string&)>& update, std::error_code& error);
+
+		bool LoadIni(std::string_view contents, CSimpleIniA& ini);
 
 		bool IsMissing(const std::error_code& error);
 
@@ -105,22 +108,140 @@ namespace GrassControl::Util
 		return layer;
 	}
 
-	inline bool MatchesShape(std::string_view name, std::string_view rootName, const std::unordered_set<std::string>& patterns)
+	inline RE::NiPoint3 ToPoint3(const RE::hkVector4& vector) noexcept
 	{
-		for (const auto& pattern : patterns) {
-			if (name == pattern || name == std::string(rootName) + ":" + pattern) {
-				return true;
+		return { vector.quad.m128_f32[0], vector.quad.m128_f32[1], vector.quad.m128_f32[2] };
+	}
+
+	inline RE::hkTransform IdentityHkTransform() noexcept
+	{
+		RE::hkTransform transform{};
+		transform.rotation.col0 = RE::hkVector4(1, 0, 0, 0);
+		transform.rotation.col1 = RE::hkVector4(0, 1, 0, 0);
+		transform.rotation.col2 = RE::hkVector4(0, 0, 1, 0);
+		transform.translation = RE::hkVector4(0, 0, 0, 1);
+
+		return transform;
+	}
+
+	struct WorldCellKey
+	{
+		RE::FormID world = 0;
+		int x = 0;
+		int y = 0;
+
+		bool operator==(const WorldCellKey&) const = default;
+
+		struct Hash
+		{
+			std::size_t operator()(const WorldCellKey& key) const noexcept
+			{
+				const auto world = std::uint64_t(key.world) << 32;
+				const auto x = std::uint64_t(std::uint16_t(key.x)) << 16;
+				const auto y = std::uint16_t(key.y);
+				return std::hash<std::uint64_t>()(world | x | y);
+			}
+		};
+	};
+
+	inline constexpr std::uint32_t PackCellCoords(int x, int y) noexcept
+	{
+		return (static_cast<std::uint32_t>(static_cast<std::uint16_t>(x)) << 16) | static_cast<std::uint16_t>(y);
+	}
+
+	inline constexpr std::uint64_t PackCellKey64(int x, int y) noexcept
+	{
+		return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) | static_cast<std::uint32_t>(y);
+	}
+
+	inline constexpr std::uint64_t PackWorldCell(RE::FormID world, int x, int y) noexcept
+	{
+		return (static_cast<std::uint64_t>(world) << 32) | PackCellCoords(x, y);
+	}
+
+	enum class EvictionOrder
+	{
+		Fifo,
+		Lru
+	};
+
+	template <class K, class V, EvictionOrder Order = EvictionOrder::Lru, class Hash = std::hash<K>>
+	class EvictingCache
+	{
+	public:
+		V* Find(const K& key)
+		{
+			const auto it = entries.find(key);
+			if (it == entries.end())
+				return nullptr;
+
+			if constexpr (Order == EvictionOrder::Lru)
+				evictionQueue.splice(evictionQueue.end(), evictionQueue, it->second.position);
+
+			return &it->second.value;
+		}
+
+		const V* Find(const K& key) const
+		{
+			const auto it = entries.find(key);
+			return it != entries.end() ? &it->second.value : nullptr;
+		}
+
+		bool Contains(const K& key) const { return entries.contains(key); }
+
+		std::size_t Size() const { return entries.size(); }
+
+		void InsertOrAssign(const K& key, V value, std::size_t maxEntries)
+		{
+			InsertOrAssign(key, std::move(value), maxEntries, [](const V&) { return true; });
+		}
+
+		template <class CanEvict>
+		void InsertOrAssign(const K& key, V value, std::size_t maxEntries, CanEvict&& canEvict)
+		{
+			if (const auto it = entries.find(key); it != entries.end()) {
+				it->second.value = std::move(value);
+				if constexpr (Order == EvictionOrder::Lru)
+					evictionQueue.splice(evictionQueue.end(), evictionQueue, it->second.position);
+			} else {
+				evictionQueue.push_back(key);
+				try {
+					entries.emplace(key, Entry{ std::move(value), std::prev(evictionQueue.end()) });
+				} catch (...) {
+					evictionQueue.pop_back();
+					throw;
+				}
+			}
+
+			for (auto oldest = evictionQueue.begin(); entries.size() > maxEntries && oldest != evictionQueue.end();) {
+				const auto entry = entries.find(*oldest);
+				if (entry != entries.end() && !canEvict(entry->second.value)) {
+					++oldest;
+					continue;
+				}
+
+				if (entry != entries.end())
+					entries.erase(entry);
+				oldest = evictionQueue.erase(oldest);
 			}
 		}
 
-		return false;
-	}
+		void Clear()
+		{
+			entries.clear();
+			evictionQueue.clear();
+		}
 
-	inline bool IsShapeAllowed(std::string_view name, std::string_view rootName,
-		const std::unordered_set<std::string>& allowed, const std::unordered_set<std::string>& blocked)
-	{
-		return (allowed.empty() || MatchesShape(name, rootName, allowed)) && !MatchesShape(name, rootName, blocked);
-	}
+	private:
+		struct Entry
+		{
+			V value;
+			typename std::list<K>::iterator position;
+		};
+
+		std::unordered_map<K, Entry, Hash> entries;
+		std::list<K> evictionQueue;
+	};
 
 	namespace CaseInsensitiveString
 	{
@@ -186,27 +307,6 @@ namespace GrassControl::Util
 		return path;
 	}
 
-	inline constexpr std::size_t MaxSceneObjects = 4096;
-	inline constexpr std::size_t MaxSceneVertices = 262144;
-
-	// World-space vertices owned independently of the scene graph
-	struct ShapeSnapshot
-	{
-		struct Shape
-		{
-			std::string name;
-			std::vector<RE::NiPoint3> vertices;
-		};
-
-		std::string root;
-		std::vector<Shape> shapes;
-	};
-
-	// Caller retains the attached root and holds the renderer lock
-	std::optional<ShapeSnapshot> CaptureShapes(RE::NiAVObject* root);
-
-	const ShapeSnapshot::Shape* ClosestShape(const ShapeSnapshot& snapshot, const RE::NiPoint3& position);
-
 	class CachedFormList final
 	{
 	public:
@@ -233,19 +333,43 @@ namespace GrassControl::Util
 				if (!removeEmpty || !part.empty())
 					tokens.emplace_back(part.begin(), part.end());
 			}
+
 			return tokens;
 		}
 
-		inline std::vector<std::string> SplitAtAny(const std::string& str, const std::vector<char>& delims, bool removeEmpty)
+		inline std::vector<std::string> SplitAtAny(std::string_view str, std::string_view delims, bool removeEmpty)
 		{
-			std::string tmp = str;
-			constexpr char finalDelim = ',';
+			std::vector<std::string> tokens;
+			std::size_t start = 0;
 
-			for (auto delim : delims) {
-				std::ranges::replace(tmp, delim, finalDelim);
+			while (start <= str.size()) {
+				const auto end = str.find_first_of(delims, start);
+				const auto part = end == std::string_view::npos ? str.substr(start) : str.substr(start, end - start);
+
+				if (!removeEmpty || !part.empty())
+					tokens.emplace_back(part);
+
+				if (end == std::string_view::npos)
+					break;
+
+				start = end + 1;
 			}
 
-			return Split(tmp, finalDelim, removeEmpty);
+			return tokens;
+		}
+
+		inline std::string ToLower(std::string_view value)
+		{
+			std::string result(value);
+			std::ranges::transform(result, result.begin(), [](unsigned char c) { return static_cast<char>(CaseInsensitiveString::Fold(c)); });
+			return result;
+		}
+
+		inline std::string NormalizePath(std::string_view value)
+		{
+			std::string result(value);
+			std::ranges::transform(result, result.begin(), [](unsigned char c) { return c == '/' ? '\\' : static_cast<char>(CaseInsensitiveString::Fold(c)); });
+			return result;
 		}
 
 		inline std::string Trim(std::string_view s)
