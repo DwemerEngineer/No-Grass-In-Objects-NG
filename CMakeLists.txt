@@ -36,6 +36,7 @@ set(sources
   src/PCH.cpp
   src/Main.cpp
   src/AddCellGrassTask.cpp
+  src/CliffGrassPlacement.cpp
   src/CliffSurfaces.cpp
   src/CollisionGrid.cpp
   src/CollisionSources.cpp
@@ -45,7 +46,9 @@ set(sources
   src/Hooks.cpp
   src/DistantGrass.cpp
   src/GrassCellCreation.cpp
+  src/GrassDensityField.cpp
   src/GrassPatchCreation.cpp
+  src/SmoothGrassPlacement.cpp
   src/GidFileCache.cpp
   src/PhysicsRaycast.cpp
   src/RaycastHelper.cpp

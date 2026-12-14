@@ -1,48 +1,10 @@
 #pragma once
 
 #include "GrassControl/CliffSurfaces.h"
+#include "GrassControl/GrassDensityField.h"
 
 namespace GrassControl
 {
-	struct GrassDensityField
-	{
-		inline static constexpr int CellSide = 33;
-		inline static constexpr int Border = 1;
-		inline static constexpr int Side = CellSide + 2 * Border;
-		inline static constexpr float Step = 128.0f;
-
-		using Warp = std::array<RE::NiPoint2, CellSide * CellSide>;
-
-		std::array<float, Side * Side> values{};
-		std::shared_ptr<const Warp> warp;
-		bool hasBorder = false;
-
-		static Warp MakeWarp(int cellX, int cellY) noexcept;
-		static GrassDensityField Blend(const std::array<const GrassDensityField*, 9>& fields, const std::array<bool, 9>& present, std::shared_ptr<const Warp> warp = {});
-
-		float Sample(float x, float y) const noexcept;  // Cell-relative coordinates
-
-	private:
-		RE::NiPoint2 WarpOffset(float x, float y) const noexcept;  // Requires warp
-	};
-
-	class GrassTerrainCache
-	{
-	public:
-		using Fields = std::unordered_map<std::uint32_t, std::shared_ptr<const GrassDensityField>>;
-		using Snapshot = std::shared_ptr<const Fields>;
-		using Key = Util::WorldCellKey;
-		inline static constexpr std::size_t Capacity = 256;
-
-		void Publish(std::uint32_t world, int x, int y, Snapshot fields);
-		std::array<Snapshot, 9> Neighborhood(std::uint32_t world, int x, int y);
-		void Clear();
-
-	private:
-		std::mutex mutex;
-		Util::EvictingCache<Key, Snapshot, Util::EvictionOrder::Fifo, Key::Hash> tiles;
-	};
-
 	class RaycastHelper;
 
 	class GrassPatchCreation final
@@ -161,6 +123,7 @@ namespace GrassControl
 			float step;
 			float chance;
 			float baseReach;
+			float maxDrop;
 			float minSlope;
 			float maxSlope;
 		};
@@ -223,11 +186,24 @@ namespace GrassControl
 			oneapi::tbb::task_group tasks{ context };
 		};
 
+		struct TerrainSample
+		{
+			float height = 0.0f;
+			RE::NiPoint3 normal;
+			RE::NiColorA color{};
+		};
+
+		static std::uint64_t SplitMix64(std::uint64_t value) noexcept;
+		static std::uint32_t CellSeed(int cellX, int cellY) noexcept;
+		static float StoredCoordinate(float value) noexcept;
+		static float AdjacentStoredCoordinate(float stored, bool up) noexcept;
+		static std::optional<float> StoredCoordinateWithin(float value, float low, float high) noexcept;
+		static bool SampleLoadedLand(RE::TESObjectLAND* land, const RE::NiPoint3& position, TerrainSample& sample) noexcept;
+		static bool SampleWorldLand(const RE::NiPoint3& position, TerrainSample& sample);
+		static RE::GrassParam MakeGrassParam(RE::TESGrass& grass);
+
 		static SharedArena& GetSharedArena(unsigned int concurrency);
 
-		static std::vector<RE::TESGrass*> TextureGrasses(RE::TESLandTexture* texture);
-		static DensityFields ReadDensityFields(RE::TESObjectLAND* land);
-		static DensityFields BlendNeighborhood(const std::array<GrassTerrainCache::Snapshot, 9>& neighbors, std::shared_ptr<const GrassDensityField::Warp> warp);
 		static bool UseCentredShapes(const RE::BGSGrassManager* manager);  // Centred shapes store positions with finer precision than block corners
 		static float CentredOrigin(int cell, int& key, float spacing) noexcept;
 		static std::uint32_t SmoothCandidatesPerSide(float spacing, float patchWidth);

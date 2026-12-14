@@ -43,6 +43,6 @@ namespace GrassControl
 		bool IsCliffAt(const PhysicsRaycast::HitResult& hit, const RE::NiPoint3& point) const;
 
 		// Caller handles texture filtering
-		bool CanPlaceGrass(RE::TESObjectCELL* cell, float x, float y, float z, RE::GrassParam* param, bool onCliff) const;
+		bool CanPlaceGrass(RE::TESObjectCELL* cell, float x, float y, float z, RE::GrassParam* param, bool onCliff, float surfaceNormalZ = 1.0f) const;
 	};
 }

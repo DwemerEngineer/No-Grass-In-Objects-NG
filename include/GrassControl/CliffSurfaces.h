@@ -19,6 +19,8 @@ namespace GrassControl::CliffSurfaces
 		float overlap = 0.0f;
 		// Opaque geometry that can support grass
 		bool solid = true;
+		// Whether this surface generates grass patches for the cell
+		bool emitPatches = true;
 	};
 
 	// Index cliff triangles by ground-plane tile
@@ -41,17 +43,25 @@ namespace GrassControl::CliffSurfaces
 			RE::FormID reference = 0;
 		};
 
+		struct LandNeighborhood
+		{
+			std::array<RE::TESObjectLAND*, 9> cells{};
+			std::int32_t cellX = 0;
+			std::int32_t cellY = 0;
+		};
+
 		struct Footing
 		{
 			float reach;
 			float drop;
 			float minSlope;
 			float maxSlope;
+			bool fitsToSlope = true;
 
 			bool Allows(const RE::NiPoint3& normal) const { return normal.z >= minSlope && normal.z <= maxSlope; }
 		};
 
-		explicit Grid(std::span<const Surface> source = {});
+		explicit Grid(std::span<const Surface> source = {}, LandNeighborhood land = {});
 
 		const std::vector<Area>& Areas() const { return areas; }
 		// Topmost upward face at a point, if it carries the texture
@@ -83,10 +93,10 @@ namespace GrassControl::CliffSurfaces
 		};
 
 		std::array<std::span<const std::uint32_t>, 2> TrianglesAt(float x, float y) const;
-		// Whether the matching surface, or a wall beside the blade, lies within drop of the expected height
+		// Whether a grass surface, wall, or terrain lies within drop of the expected height
 		bool SupportedAt(float x, float y, RE::TESLandTexture* texture, float height, float drop, float distance) const;
-		// Return outer misses, or nullopt if support is insufficient
-		std::optional<int> SupportMisses(const Sample& sample, const Footing& footing, RE::TESLandTexture* texture, int maxMisses = 1) const;
+		// Return inward nudge direction on failure, or nullopt when fully supported
+		std::optional<RE::NiPoint2> SupportFailVector(const Sample& sample, const Footing& footing, RE::TESLandTexture* texture) const;
 
 		std::vector<SurfaceInfo> surfaces;
 		std::vector<Triangle> triangles;
@@ -94,6 +104,7 @@ namespace GrassControl::CliffSurfaces
 		std::vector<std::uint32_t> offsets;
 		std::vector<std::uint32_t> indices;
 		std::vector<std::uint32_t> wideTriangles;
+		LandNeighborhood land;
 		RE::NiPoint2 origin{};
 		float tileSize = 16.0f;
 		std::uint32_t columns = 0;

@@ -75,7 +75,7 @@ namespace GrassControl
 		return !rule || PhysicsRaycast::GetSingleton().IsCliffShapeAllowed(hit, point, *rule);
 	}
 
-	bool RaycastHelper::CanPlaceGrass(RE::TESObjectCELL* cell, float x, float y, float z, RE::GrassParam* param, bool onCliff) const
+	bool RaycastHelper::CanPlaceGrass(RE::TESObjectCELL* cell, float x, float y, float z, RE::GrassParam* param, bool onCliff, float surfaceNormalZ) const
 	{
 		if (!Valid || !cell || cell->IsInteriorCell() || !PhysicsRaycast::ValidPoint(x, y, z))
 			return true;
@@ -85,11 +85,20 @@ namespace GrassControl
 			return true;
 
 		auto& physics = PhysicsRaycast::GetSingleton();
+		
 		// Cliff grass starts above its own surface to avoid self-hits
 		const float lift = onCliff ? RayDepth + 1.0f : 0.0f;
-		const glm::vec4 begin(x, y, z + lift - RayDepth, 0), end(x, y, z + lift + RayHeight, 0);
+		const glm::vec4 end(x, y, z + lift + RayHeight, 0);
+		
+		const float nz = std::clamp(surfaceNormalZ, 0.1f, 1.0f);
+		const float slope = std::sqrt(std::max(0.0f, 1.0f - nz * nz)) / nz;
+		
+		const float volumeRadius = Width > 0 ? static_cast<float>(Width * 0.5) : 16.0f * static_cast<float>(WidthMultiplier);
+		const float volumeClearance = onCliff ? std::min(RayHeight * 0.5f, 4.0f + volumeRadius * slope) : 0.0f;
+	
 
 		const auto clear = [&](bool volume) {
+			const glm::vec4 begin(x, y, z + lift - RayDepth + (volume ? volumeClearance : 0.0f), 0);
 			const auto result = volume ? physics.CastVolume(begin, end, cell, param, *this, onCliff) : physics.CastRay(begin, end, cell, *this, onCliff);
 			if (result.status != PhysicsRaycast::QueryStatus::Success)
 				return true;
