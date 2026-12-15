@@ -199,13 +199,12 @@ namespace GrassControl::DistantGrass
 			return;
 		}
 
-		const bool fromCache = globals::AllowLoadGrass() && gridState.cacheIndex.Contains(*cell);
-		const bool requireCollision = build == GrassState::Active && GrassPatchCreation::NeedsCollision(manager, fromCache);
-
 		// Collect without cellMapMutex and before taking grassCreateLock
 		lock.unlock();
+		const bool fromCache = GrassPatchCreation::UsesCache(*cell);
+		const bool requireCollision = build == GrassState::Active && GrassPatchCreation::NeedsCollision(manager, fromCache);
 		GrassPatchCreation patchCreation(cell, abort);
-		const auto cliffSurfaces = patchCreation.CollectCliffSurfaces();
+		patchCreation.CollectCliffSurfaces(fromCache);
 
 		// The task may have changed while collecting surfaces
 		RE::BSSpinLockGuard grassLock(cell->grassCreateLock);
@@ -224,7 +223,7 @@ namespace GrassControl::DistantGrass
 		lock.unlock();
 
 		const auto unavailableBefore = PhysicsRaycast::UnavailableQueries();
-		patchCreation.PlaceGrass(manager, fromCache, cliffSurfaces.get(), [&] {
+		patchCreation.PlaceGrass(manager, fromCache, [&] {
 			if (have == GrassState::None)
 				manager->AddCellGrass(cell, abort);
 			else

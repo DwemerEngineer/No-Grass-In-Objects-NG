@@ -61,7 +61,9 @@ namespace GrassControl::CliffSurfaces
 			bool Allows(const RE::NiPoint3& normal) const { return normal.z >= minSlope && normal.z <= maxSlope; }
 		};
 
-		explicit Grid(std::span<const Surface> source = {}, LandNeighborhood land = {});
+		explicit Grid(std::span<const Surface> source = {}, LandNeighborhood land = {}, bool complete = false);
+
+		bool Complete() const { return complete; }
 
 		const std::vector<Area>& Areas() const { return areas; }
 		// Topmost upward face at a point, if it carries the texture
@@ -98,6 +100,7 @@ namespace GrassControl::CliffSurfaces
 		// Return inward nudge direction on failure, or nullopt when fully supported
 		std::optional<RE::NiPoint2> SupportFailVector(const Sample& sample, const Footing& footing, RE::TESLandTexture* texture) const;
 
+		bool complete;
 		std::vector<SurfaceInfo> surfaces;
 		std::vector<Triangle> triangles;
 		std::vector<Area> areas;

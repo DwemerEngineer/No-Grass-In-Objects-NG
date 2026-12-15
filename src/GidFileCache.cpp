@@ -3,6 +3,7 @@
 #include "GrassControl/Config.h"
 #include "GrassControl/Engine.h"
 #include "GrassControl/Globals.h"
+#include "GrassControl/PhysicsRaycast.h"
 #include "GrassControl/Util.h"
 
 namespace GrassControl::GidFileCache
@@ -26,7 +27,7 @@ namespace GrassControl::Generation
 {
 	static std::filesystem::path GrassFilePath(std::string_view world, int x, int y, std::string_view extension)
 	{
-		return Util::Files::GamePath(fmt::format("Data/Grass/{}x{:04}y{:04}.{}", world, x, y, extension));
+		return Util::Files::GamePath(std::filesystem::path("Data") / GidFileCache::CellFileName(world, x, y, extension));
 	}
 
 	static std::string WorldKey(std::string_view world)
@@ -443,6 +444,8 @@ namespace GrassControl::Generation
 		generator = std::make_unique<CacheGenerator>();
 		lastActivity = GetTickCount64();
 		runState = RunState::Running;
+		if (Config::GrassCliffs)
+			PhysicsRaycast::GetSingleton().SetQueriesDisabled(false);
 
 		if (Config::FreezeCheck)
 			std::thread(RunFreezeCheck).detach();

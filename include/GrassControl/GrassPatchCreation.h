@@ -35,22 +35,22 @@ namespace GrassControl
 		static GrassTerrainCache::Snapshot CaptureTerrain(RE::TESObjectCELL* cell);
 		static void ClearTerrainCache();
 
+		static bool UsesCache(RE::TESObjectCELL& cell);
+		// Cache generation or update mode, where new cell grass is written to files
+		static bool WritesCache();
 		static bool NeedsCollision(const RE::BGSGrassManager* manager, bool fromCache);
 		static bool CanPrepareCell(const RE::BGSGrassManager* manager, RE::TESObjectCELL& cell, bool fromCache);
 		bool PrepareCell(const RE::BGSGrassManager* manager, bool fromCache);
 		void PrepareSmooth(RE::BGSGrassManager* manager, bool fromCache);
 
-		std::shared_ptr<const CliffSurfaces::Grid> CollectCliffSurfaces() const;
-		void AddCliffGrass(RE::BGSGrassManager* manager, const CliffSurfaces::Grid& surfaces);
+		void CollectCliffSurfaces(bool fromCache);
 
 		template <class F>
-		void PlaceGrass(RE::BGSGrassManager* manager, bool fromCache, const CliffSurfaces::Grid* cliffSurfaces, F&& placeNative)
+		void PlaceGrass(RE::BGSGrassManager* manager, bool fromCache, F&& placeNative)
 		{
 			PrepareSmooth(manager, fromCache);
 			placeNative();
 			ReleaseNativePlacement();
-			if (!*abort && cliffSurfaces)
-				AddCliffGrass(manager, *cliffSurfaces);
 		}
 
 	private:
@@ -213,7 +213,8 @@ namespace GrassControl
 		std::shared_ptr<const GrassDensityField> DensityField(RE::TESObjectLAND* land, RE::FormID grassID);
 		bool GenerateSmoothCell();
 
-		void AddCliffGrassType(RE::BGSGrassManager* manager, RE::TESGrass& grass, std::uint32_t seed, const CliffSurfaces::Grid& surfaces, const CliffSurfaces::Grid::Area& area);
+		bool AddCliffGrass(RE::BGSGrassManager* manager, const CliffSurfaces::Grid& surfaces);
+		bool AddCliffGrassType(RE::BGSGrassManager* manager, RE::TESGrass& grass, std::uint32_t seed, const CliffSurfaces::Grid& surfaces, const CliffSurfaces::Grid::Area& area);
 		void QueueCliff(const CliffBatch& batch, std::size_t first, std::size_t end);
 		void GenerateCliff(Patch& patch) const noexcept;
 		float LandShade(float x, float y, float roll, float colorRange) const;
@@ -256,6 +257,7 @@ namespace GrassControl
 		RE::TESObjectCELL* cell;
 		bool* abort;
 		std::shared_ptr<const RaycastHelper> settings;
+		std::shared_ptr<const CliffSurfaces::Grid> cliffSurfaces;
 		RE::BGSGrassManager* placementManager = nullptr;
 		double scale = 1.0;
 

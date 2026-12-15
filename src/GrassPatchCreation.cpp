@@ -6,6 +6,7 @@
 #include "GrassControl/DistantGrass.h"
 #include "GrassControl/Engine.h"
 #include "GrassControl/Globals.h"
+#include "GrassControl/GidFileCache.h"
 #include "GrassControl/GrassCellCreation.h"
 #include "GrassControl/Main.h"
 #include "GrassControl/PhysicsRaycast.h"
@@ -172,7 +173,7 @@ namespace GrassControl
 			return;
 		}
 
-		const bool fromCache = globals::AllowLoadGrass() && DistantGrass::gridState.cacheIndex.Contains(*cell);
+		const bool fromCache = UsesCache(*cell);
 
 		auto& workers = DistantGrass::GetCreationState().workers;
 		const auto block = workers.AcquireBlock(cell);
@@ -182,7 +183,12 @@ namespace GrassControl
 		});
 
 		GrassPatchCreation patchCreation(cell, abort);
-		const auto cliffSurfaces = Config::GeneratingCache ? nullptr : patchCreation.CollectCliffSurfaces();
+		patchCreation.CollectCliffSurfaces(fromCache);
+		if (*abort) {
+			DistantGrass::ClearCellAddGrassTask(cell, abort);
+			return;
+		}
+
 		RE::BSSpinLockGuard grassLock(cell->grassCreateLock);
 
 		if (!patchCreation.PrepareCell(manager, fromCache)) {
@@ -191,8 +197,7 @@ namespace GrassControl
 			return;
 		}
 
-		// Cache serialization finishes inside add(), before cliff grass runs
-		patchCreation.PlaceGrass(manager, fromCache, cliffSurfaces.get(), [&] { add(manager, cell, abort); });
+		patchCreation.PlaceGrass(manager, fromCache, [&] { add(manager, cell, abort); });
 	}
 
 	GrassPatchCreation::GrassPatchCreation(RE::TESObjectCELL* a_cell, bool* a_abort) :
@@ -255,9 +260,33 @@ namespace GrassControl
 		shape->DoneAddingInstances(instances);
 	}
 
+	bool GrassPatchCreation::UsesCache(RE::TESObjectCELL& cell)
+	{
+		if (!globals::AllowLoadGrass())
+			return false;
+
+		if (DistantGrass::gridState.cacheIndex.Contains(cell))
+			return true;
+
+		if (!Config::UseGrassCache || !Config::loadFromBSA)
+			return false;
+
+		const auto* world = cell.GetRuntimeData().worldSpace;
+		const auto* coordinates = cell.GetCoordinates();
+
+		return world && coordinates &&
+		       RE::BSResourceNiBinaryStream(GidFileCache::CellFileName(world->editorID.c_str(), coordinates->cellX, coordinates->cellY)).good();
+	}
+
+	bool GrassPatchCreation::WritesCache()
+	{
+		const auto* manager = RE::BGSGrassManager::GetSingleton();
+		return Config::GeneratingCache || (manager && manager->generateGrassDataFiles);
+	}
+
 	bool GrassPatchCreation::NeedsCollision(const RE::BGSGrassManager* manager, bool fromCache)
 	{
-		return enabled && (Config::RayCast || Config::GrassCliffs) && !manager->generateGrassDataFiles && (fromCache ? Config::GrassCliffs : !Config::OnlyLoadFromCache);
+		return enabled && !fromCache && !Config::OnlyLoadFromCache && !manager->generateGrassDataFiles && (Config::RayCast || Config::GrassCliffs);
 	}
 
 	bool GrassPatchCreation::CanPrepareCell(const RE::BGSGrassManager* manager, RE::TESObjectCELL& cell, bool fromCache)
@@ -304,6 +333,22 @@ namespace GrassControl
 				logger::warn("Unable to build smooth grass; removed partial groups and restored patch placement.");
 			}
 		}
+
+		if (handles && current && current->cliffSurfaces && extraList == &current->cell->extraList) {
+			// AddCellGrass reaches this call only when it generates new grass
+			const auto unavailable = PhysicsRaycast::UnavailableQueries();
+			bool complete = false;
+
+			try {
+				complete = current->AddCliffGrass(current->placementManager, *current->cliffSurfaces);
+			} catch (const std::bad_alloc&) {
+				PhysicsRaycast::GetSingleton().ReportAllocationFailure();
+			}
+
+			if (WritesCache() && (!complete || PhysicsRaycast::UnavailableQueries() != unavailable))
+				*current->abort = true;
+		}
+
 		return handles;
 	}
 

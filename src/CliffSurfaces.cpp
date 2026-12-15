@@ -389,8 +389,8 @@ namespace GrassControl::CliffSurfaces
 		}
 	}
 
-	Grid::Grid(std::span<const Surface> source, LandNeighborhood landNeighborhood) :
-		land(landNeighborhood)
+	Grid::Grid(std::span<const Surface> source, LandNeighborhood landNeighborhood, bool isComplete) :
+		complete(isComplete), land(landNeighborhood)
 	{
 		if (std::ranges::none_of(source, [](const Surface& surface) { return surface.emitPatches && surface.texture != nullptr; }))
 			return;
@@ -796,7 +796,7 @@ namespace GrassControl::CliffSurfaces
 		std::shared_ptr<const Grid> grid;
 		try {
 			const auto surfaces = cell->IsAttached() ? CollectCell(cell, *settings, complete) : CollectPreloaded(cell, *settings, complete);
-			grid = std::make_shared<const Grid>(surfaces, CollectLandNeighborhood(cell));
+			grid = std::make_shared<const Grid>(surfaces, surfaces.empty() ? Grid::LandNeighborhood{} : CollectLandNeighborhood(cell), complete);
 		} catch (...) {
 			{
 				std::scoped_lock lock(mutex);
@@ -809,7 +809,7 @@ namespace GrassControl::CliffSurfaces
 		{
 			std::scoped_lock lock(mutex);
 			const bool stillPending = pendingCells.erase(formID) > 0;
-			if (complete && stillPending)
+			if (complete && stillPending && !Config::GeneratingCache)
 				cells.insert_or_assign(formID, grid);
 		}
 

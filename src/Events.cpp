@@ -2,6 +2,7 @@
 #include "GrassControl/CliffSurfaces.h"
 #include "GrassControl/Config.h"
 #include "GrassControl/DistantGrass.h"
+#include "GrassControl/GidFileCache.h"
 #include "GrassControl/GrassPatchCreation.h"
 #include "GrassControl/Main.h"
 #include "GrassControl/PhysicsRaycast.h"
@@ -20,7 +21,8 @@ namespace GrassControl::Events
 				}
 			} else if (a_event->menuName == RE::LoadingMenu::MENU_NAME) {
 				auto* ui = RE::UI::GetSingleton();
-				PhysicsRaycast::GetSingleton().SetQueriesDisabled(!ui || ui->IsMenuOpen(RE::MainMenu::MENU_NAME));
+				const bool bakingCliffs = Config::GrassCliffs && Generation::runState == Generation::RunState::Running;
+				PhysicsRaycast::GetSingleton().SetQueriesDisabled(!ui || (ui->IsMenuOpen(RE::MainMenu::MENU_NAME) && !bakingCliffs));
 				if (a_event->opening) {
 					CliffSurfaces::Clear();
 					GrassPatchCreation::ClearTerrainCache();

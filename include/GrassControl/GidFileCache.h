@@ -21,6 +21,12 @@ namespace GrassControl::GidFileCache
 	void FixFileFormat();
 
 	void EnableFileGeneration();
+
+	// Data-relative cell cache file, such as Grass\Tamrielx0001y0002.cgid
+	inline std::string CellFileName(std::string_view world, int x, int y, std::string_view extension = "cgid")
+	{
+		return fmt::format("Grass\\{}x{:04}y{:04}.{}", world, x, y, extension);
+	}
 }
 
 namespace GrassControl::Generation

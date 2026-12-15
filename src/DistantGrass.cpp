@@ -330,7 +330,7 @@ namespace GrassControl::DistantGrass
 		if (diffX <= uHalf && diffY <= uHalf)
 			return GrassState::Active;
 
-		return canLoadFromFile && !Config::GrassCliffs && gridState.cacheIndex.Contains(world, c.x, c.y) ? GrassState::Active : GrassState::Lod;
+		return canLoadFromFile && gridState.cacheIndex.Contains(world, c.x, c.y) ? GrassState::Active : GrassState::Lod;
 	}
 
 	GrassState BuildState(GrassState wanted, RE::TESObjectCELL& cell)

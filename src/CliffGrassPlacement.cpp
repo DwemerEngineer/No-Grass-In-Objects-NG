@@ -96,22 +96,42 @@ namespace GrassControl
 		return Shade(terrain.color, roll, colorRange);
 	}
 
-	std::shared_ptr<const CliffSurfaces::Grid> GrassPatchCreation::CollectCliffSurfaces() const
+	void GrassPatchCreation::CollectCliffSurfaces(bool fromCache)
 	{
-		if (!enabled || !cell || !settings || !settings->Valid || !Config::GrassCliffs || *abort || cell->IsInteriorCell())
-			return nullptr;
+		// Cache-only cells get cliff grass from their files unless this run writes them
+		const bool writesCache = WritesCache();
+		if (!enabled || !cell || !Config::GrassCliffs || *abort || cell->IsInteriorCell() ||
+		    fromCache || (Config::OnlyLoadFromCache && !writesCache))
+			return;
 
-		return CliffSurfaces::Get(cell);
+		// Abort rather than write a cache file without its cliff grass
+		if (!settings) {
+			if (writesCache)
+				*abort = true;
+			return;
+		}
+		if (!settings->Valid)
+			return;
+
+		auto surfaces = CliffSurfaces::Get(cell);
+		if (writesCache && (!surfaces->Complete() ||
+		                                (!surfaces->Areas().empty() && !PhysicsRaycast::GetSingleton().CanFilterCell(*cell)))) {
+			*abort = true;
+			return;
+		}
+
+		cliffSurfaces = std::move(surfaces);
 	}
 
-	void GrassPatchCreation::AddCliffGrass(RE::BGSGrassManager* manager, const CliffSurfaces::Grid& surfaces)
+	bool GrassPatchCreation::AddCliffGrass(RE::BGSGrassManager* manager, const CliffSurfaces::Grid& surfaces)
 	{
 		if (surfaces.Areas().empty() || *abort)
-			return;
+			return true;
 
 		Flush();
 		const auto* coordinates = cell->GetCoordinates();
 		const auto committedBefore = committedBlades;
+		bool complete = true;
 
 		for (const auto& area : surfaces.Areas()) {
 			for (auto* grass : GrassDensityField::TextureGrasses(area.texture)) {
@@ -119,15 +139,16 @@ namespace GrassControl
 					break;
 
 				const auto seed = CellSeed(coordinates->cellX, coordinates->cellY) ^ grass->GetFormID() ^ std::rotl(area.texture->GetFormID(), 13);
-				AddCliffGrassType(manager, *grass, seed, surfaces, area);
+				complete &= AddCliffGrassType(manager, *grass, seed, surfaces, area);
 			}
 		}
 
 		if (const auto blades = committedBlades - committedBefore)
 			logger::debug("Cliff grass in cell ({}, {}): {} landscape textures, {} blades", coordinates->cellX, coordinates->cellY, surfaces.Areas().size(), blades);
+		return complete;
 	}
 
-	void GrassPatchCreation::AddCliffGrassType(RE::BGSGrassManager* manager, RE::TESGrass& grass, std::uint32_t seed, const CliffSurfaces::Grid& surfaces, const CliffSurfaces::Grid::Area& area)
+	bool GrassPatchCreation::AddCliffGrassType(RE::BGSGrassManager* manager, RE::TESGrass& grass, std::uint32_t seed, const CliffSurfaces::Grid& surfaces, const CliffSurfaces::Grid::Area& area)
 	{
 		auto param = MakeGrassParam(grass);
 		const auto* minimumSize = globals::settings::minGrassSize;
@@ -135,17 +156,17 @@ namespace GrassControl
 		const float chance = param.denstityPctPerQuadVertex[0];
 
 		if (!std::isfinite(spacing) || spacing < 1.0f || !std::isfinite(chance) || chance <= 0.0f)
-			return;
+			return true;
 
 		const auto perSide = static_cast<std::uint32_t>(std::max(1, static_cast<int>(CliffSurfaces::Grid::PatchSize / spacing)));
 		const auto perPatch = static_cast<std::size_t>(perSide) * perSide;
 		if (area.patches.size() > std::numeric_limits<std::size_t>::max() / perPatch)
-			return;
+			return false;
 		const auto total = area.patches.size() * perPatch;
 		const float step = CliffSurfaces::Grid::PatchSize / static_cast<float>(perSide);
 		const auto prepared = PrepareShape(manager, param, step, UseCentredShapes(manager));
 		if (!prepared.shape)
-			return;
+			return true;
 
 		const stl::scope_exit finish([&] { prepared.shape->DoneAddingInstances(prepared.handle->instanceGroupIndicies); });
 
@@ -167,6 +188,7 @@ namespace GrassControl
 
 		// Commit before the shape finishes adding instances
 		Flush();
+		return true;
 	}
 
 	void GrassPatchCreation::QueueCliff(const CliffBatch& batch, std::size_t first, std::size_t end)

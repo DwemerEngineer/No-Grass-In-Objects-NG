@@ -83,11 +83,14 @@ namespace GrassControl
 		trampoline.write_branch<5>(createPatchCall, trampoline.allocate(createPatch));
 		trampoline.write_call<6>(finishInstancesCall, GrassPatchCreation::FinishInstances);
 
-		if (Config::SmoothGrassPlacement) {
+		if (Config::SmoothGrassPlacement || Config::GrassCliffs) {
 			const auto beginSite = addCellGrass + REL::Relocate(0x14B, 0x149, 0x14B);
-			const auto selectSite = addCellGrass + stl::relocate_runtime(0x28B, 0x28B, 0x28B, 0x29C);
 			stl::write_thunk_call<BeginGrassCell>(beginSite);
-			stl::write_thunk_call<SelectCellGrass>(selectSite);
+
+			if (Config::SmoothGrassPlacement) {
+				const auto selectSite = addCellGrass + stl::relocate_runtime(0x28B, 0x28B, 0x28B, 0x29C);
+				stl::write_thunk_call<SelectCellGrass>(selectSite);
+			}
 		}
 
 		GrassPatchCreation::Enable();
