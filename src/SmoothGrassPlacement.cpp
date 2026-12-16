@@ -197,17 +197,17 @@ namespace GrassControl
 		return { shape, handle, origin };
 	}
 
-	// Preserve the native candidate budget across patch boundaries
-	std::uint32_t GrassPatchCreation::SmoothCandidatesPerSide(float spacing, float patchWidth)
+	// Super Dense Grass changes patch width while the distance between patch centers stays fixed
+	std::uint32_t GrassPatchCreation::SmoothCandidatesPerSide(float spacing, float patchWidth, float patchStride)
 	{
-		if (!std::isfinite(spacing) || spacing <= 0.0f || patchWidth <= 0.0f)
+		if (!std::isfinite(spacing) || spacing <= 0.0f || patchWidth <= 0.0f || patchStride <= 0.0f)
 			return 0;
 
 		const float patchCandidatesPerSide = std::floor(patchWidth / spacing);
 		if (patchCandidatesPerSide < 1.0f)
 			return 0;
 
-		return static_cast<std::uint32_t>(std::clamp(std::lround((CellSize / patchWidth) * patchCandidatesPerSide), 1L, 4096L));
+		return static_cast<std::uint32_t>(std::clamp(std::lround((CellSize / patchStride) * patchCandidatesPerSide), 1L, 4096L));
 	}
 
 	// param and start must outlive the result
@@ -243,6 +243,7 @@ namespace GrassControl
 			return false;
 
 		const bool centred = UseCentredShapes(placementManager);
+		const float patchStride = NormalPatchHalfWidth(placementManager) * 2.0f;
 		std::vector<RE::FormID> grassTypes;
 		grassTypes.reserve(densityFields.size());
 
@@ -260,7 +261,7 @@ namespace GrassControl
 
 			auto param = MakeGrassParam(*grass);
 			const float spacing = std::max(static_cast<float>(minimumSize->GetInteger()), param.positionRange);
-			const auto candidatesPerSide = SmoothCandidatesPerSide(spacing, PatchHalfWidth(placementManager, id) * 2.0f);
+			const auto candidatesPerSide = SmoothCandidatesPerSide(spacing, PatchHalfWidth(placementManager, id) * 2.0f, patchStride);
 			if (!candidatesPerSide)
 				continue;
 

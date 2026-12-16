@@ -209,7 +209,7 @@ namespace GrassControl
 		static float PatchHalfWidth(const RE::BGSGrassManager* manager, RE::FormID grassID);
 		static bool UseCentredShapes(const RE::BGSGrassManager* manager);  // Centred shapes store positions with finer precision than block corners
 		static float CentredOrigin(int cell, int& key, float spacing) noexcept;
-		static std::uint32_t SmoothCandidatesPerSide(float spacing, float patchWidth);
+		static std::uint32_t SmoothCandidatesPerSide(float spacing, float patchWidth, float patchStride);
 
 		PreparedShape PrepareShape(RE::BGSGrassManager* manager, RE::GrassParam& param, float spacing, bool centred);
 		RE::CreateGrassParams MakeSmoothParams(const RE::TESGrass& grass, RE::GrassParam& param, RE::NiPoint3& start) const;

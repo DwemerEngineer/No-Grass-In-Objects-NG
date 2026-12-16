@@ -10,6 +10,7 @@ namespace GrassControl::globals
 		inline RE::Setting* grassFadeRange = nullptr;
 		inline RE::Setting* grassStartFadeDistance = nullptr;
 		inline RE::Setting* minGrassSize = nullptr;
+		inline RE::Setting* grassTextureThreshold = nullptr;
 		inline RE::Setting* maxGrassTypesPerTexture = nullptr;
 	}
 
@@ -35,6 +36,7 @@ namespace GrassControl::globals
 		settings::grassFadeRange = FindSetting("fGrassFadeRange:Grass");
 		settings::grassStartFadeDistance = FindSetting("fGrassStartFadeDistance:Grass");
 		settings::minGrassSize = FindSetting("iMinGrassSize:Grass");
+		settings::grassTextureThreshold = FindSetting("fTexturePctThreshold:Grass");
 		settings::maxGrassTypesPerTexture = FindSetting("iMaxGrassTypesPerTexure:Grass");
 	}
 

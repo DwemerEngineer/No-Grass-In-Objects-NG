@@ -157,10 +157,16 @@ namespace GrassControl
 		constexpr int BaseLayer = PaintedLayers;  // The quadrant's default texture fills unpainted weight
 		constexpr int QuadrantSide = 17;
 		constexpr int FullWeight = 255;
+		constexpr int MinPaintedWeight = 25;
 
 		const auto* data = land ? land->loadedData : nullptr;
 		if (!data)
 			return {};
+
+		const auto* setting = globals::settings::grassTextureThreshold;
+		const float threshold = setting ? std::max(0.0f, setting->GetFloat()) : 0.0f;
+		const auto textureCutoff = static_cast<int>((threshold > 1.0f ? 0.9f : threshold) * FullWeight);
+		const int fullPaintCutoff = std::max(MinPaintedWeight, textureCutoff);
 
 		struct Coverage
 		{
@@ -178,15 +184,6 @@ namespace GrassControl
 
 			auto* texture = data->defQuadTextures[quadrant];
 			return texture ? texture : RE::TESLandTexture::GetDefaultLandTexture();
-		};
-
-		const auto grassWeight = [&](std::uint8_t layerMask, const auto& weights, int paintedWeight) {
-			int weight = layerMask & (1 << BaseLayer) ? std::max(FullWeight - paintedWeight, 0) : 0;
-			for (int layer = 0; layer < PaintedLayers; ++layer) {
-				if (layerMask & (1 << layer))
-					weight += static_cast<std::uint8_t>(weights[layer]);
-			}
-			return std::min(weight, FullWeight);
 		};
 
 		// Terrain must remain loaded while copying
@@ -214,15 +211,34 @@ namespace GrassControl
 				for (int x = 0; x < QuadrantSide; ++x) {
 					const auto& weights = data->percents[quadrant][y * QuadrantSide + x];
 					int paintedWeight = 0;
-					for (const auto weight : weights)
-						paintedWeight += static_cast<std::uint8_t>(weight);
+					std::uint8_t fullLayers = 0;
+					std::uint8_t faintLayers = 0;
+					for (int layer = 0; layer < PaintedLayers; ++layer) {
+						const auto weight = static_cast<std::uint8_t>(weights[layer]);
+						paintedWeight += weight;
+						if (weight > fullPaintCutoff)
+							fullLayers |= static_cast<std::uint8_t>(1 << layer);
+						else if (weight > textureCutoff)
+							faintLayers |= static_cast<std::uint8_t>(1 << layer);
+					}
+					if (FullWeight - paintedWeight > textureCutoff)
+						fullLayers |= 1 << BaseLayer;
 
 					const int index = (y + quadrantY + Border) * Side + x + quadrantX + Border;
 					++contributors[index];
 
 					for (auto& [id, entry] : coverage) {
-						if (entry.layerMask)
-							entry.field->values[index] += entry.density * static_cast<float>(grassWeight(entry.layerMask, weights, paintedWeight)) / FullWeight;
+						if (entry.layerMask & fullLayers) {
+							entry.field->values[index] += entry.density;
+						} else if (const auto layers = entry.layerMask & faintLayers) {
+							// Keep sparse grass where paint is too faint for full density
+							int weight = 0;
+							for (int layer = 0; layer < PaintedLayers; ++layer) {
+								if (layers & (1 << layer))
+									weight += static_cast<std::uint8_t>(weights[layer]);
+							}
+							entry.field->values[index] += entry.density * static_cast<float>(weight) / FullWeight;
+						}
 					}
 				}
 			}
