@@ -395,7 +395,7 @@ namespace GrassControl
 			patch.densityMultiplier = 0.0f;
 	}
 
-	bool GrassPatchCreation::Queue(RE::BGSGrassManager* manager, const RE::CreateGrassParams& params, RE::BSMultiStreamInstanceTriShape* shape, std::uint32_t cellSide, std::uint32_t first, std::uint32_t end, const RE::NiPoint2* origin)
+	bool GrassPatchCreation::Queue(RE::BGSGrassManager* manager, const RE::CreateGrassParams& params, RE::BSMultiStreamInstanceTriShape* shape, std::uint32_t cellSide, std::uint32_t first, std::uint32_t end, const RE::NiPoint2* origin, std::uint32_t densityPass)
 	{
 		if (!shape || !params.land || params.land->parentCell != cell)
 			return false;
@@ -443,6 +443,7 @@ namespace GrassControl
 		}
 		patch.origin = origin ? *origin : RE::NiPoint2{ OriginCoordinate(params.CellX), OriginCoordinate(params.CellY) };
 		ApplyRuntimeParams(patch, params);
+		patch.densityPass = densityPass;
 
 		patch.sideCount = candidatesPerSide;
 		patch.firstCandidate = cellSlice ? first : 0;
@@ -457,7 +458,7 @@ namespace GrassControl
 		std::tie(patch.minSlope, patch.maxSlope) = SlopeLimits(patch.params.minSlopeDegrees, patch.params.maxSlopeDegrees);
 
 		// Seeds must not depend on scheduling
-		patch.seed = CellSeed(params.CellX, params.CellY) ^ patch.grass.grassFormID;
+		patch.seed = CellSeed(params.CellX, params.CellY) ^ patch.grass.grassFormID ^ (densityPass * 0x9E3779B9u);
 		patch.seed ^= std::rotl(std::bit_cast<std::uint32_t>(patch.start.x), 11) ^ std::rotl(std::bit_cast<std::uint32_t>(patch.start.y), 23);
 
 		Publish(patch, candidates);
@@ -836,7 +837,7 @@ namespace GrassControl
 				// Smooth density follows the jittered position before it is rounded for storage
 				if (stablePlacement) {
 					const float coverage = SampleDensity(patch, { candidateX, candidateY, 0.0f });
-					const float probability = std::clamp(coverage * patch.densityMultiplier, 0.0f, 1.0f);
+					const float probability = std::clamp(coverage * patch.densityMultiplier - static_cast<float>(patch.densityPass), 0.0f, 1.0f);
 					if (static_cast<float>(roll) >= probability * 32768.0f)
 						return true;
 				}

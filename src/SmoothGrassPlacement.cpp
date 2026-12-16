@@ -274,10 +274,14 @@ namespace GrassControl
 			const auto params = MakeSmoothParams(*grass, param, start);
 
 			const auto totalCandidates = candidatesPerSide * candidatesPerSide;
-			for (std::uint32_t firstCandidate = 0; firstCandidate < totalCandidates && !*abort; firstCandidate += SmoothPatchCandidates) {
-				const auto endCandidate = std::min(firstCandidate + SmoothPatchCandidates, totalCandidates);
-				if (!Queue(placementManager, params, prepared.shape, candidatesPerSide, firstCandidate, endCandidate, &prepared.origin))
-					return false;
+			// Additional passes place coverage above one instance per candidate square
+			const auto passCount = static_cast<std::uint32_t>(std::ceil(std::ranges::max(densityFields.at(id)->values)));
+			for (std::uint32_t pass = 0; pass < passCount && !*abort; ++pass) {
+				for (std::uint32_t first = 0; first < totalCandidates && !*abort; first += SmoothPatchCandidates) {
+					const auto end = std::min(first + SmoothPatchCandidates, totalCandidates);
+					if (!Queue(placementManager, params, prepared.shape, candidatesPerSide, first, end, &prepared.origin, pass))
+						return false;
+				}
 			}
 
 			Flush();

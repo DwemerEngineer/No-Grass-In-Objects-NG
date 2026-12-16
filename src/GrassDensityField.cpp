@@ -22,13 +22,11 @@ namespace GrassControl
 			return std::lerp(std::lerp(a, b, tx), std::lerp(c, d, tx), ty);
 		}
 
-		// 3-by-3 neighborhood index centered on (0, 0)
 		constexpr std::size_t NeighborIndex(int dx, int dy) noexcept
 		{
 			return static_cast<std::size_t>((dy + 1) * 3 + dx + 1);
 		}
 
-		// Smooth value noise in [-1, 1] on an integer lattice
 		float DensityNoise(float x, float y, std::uint64_t salt) noexcept
 		{
 			const auto corner = [salt](int cornerX, int cornerY) {
@@ -53,7 +51,6 @@ namespace GrassControl
 		constexpr float LatticePerCell = 8.0f;
 		constexpr float LatticePerStep = LatticePerCell / static_cast<float>(CellSide - 1);
 
-		// Combine broad and fine noise
 		const auto offset = [](float x, float y, std::uint64_t salt) {
 			return MaxOffset * (0.75f * DensityNoise(x, y, salt) + 0.25f * DensityNoise(x * 2.0f + 19.25f, y * 2.0f - 7.5f, salt ^ 0xD1B54A32D192ED03ull));
 		};
@@ -61,7 +58,7 @@ namespace GrassControl
 		Warp result;
 		for (int y = 0; y < CellSide; ++y) {
 			for (int x = 0; x < CellSide; ++x) {
-				// Use world coordinates to keep neighboring cells seamless
+				// Shared edges use the same noise coordinates
 				const float latticeX = static_cast<float>(cellX) * LatticePerCell + static_cast<float>(x) * LatticePerStep;
 				const float latticeY = static_cast<float>(cellY) * LatticePerCell + static_cast<float>(y) * LatticePerStep;
 				result[y * CellSide + x] = { offset(latticeX, latticeY, 0xA24BAED4963EE407ull), offset(latticeX, latticeY, 0x9FB21C651E98DF25ull) };
@@ -115,7 +112,7 @@ namespace GrassControl
 				if (blendPoint(x, y, value))
 					continue;
 
-				// Use the same axis order in adjacent cells
+				// Prefer cardinal neighbors when filling the border
 				for (const auto& [dx, dy] : fallbackOffsets) {
 					if (blendPoint(x + dx, y + dy, value))
 						break;
@@ -154,10 +151,19 @@ namespace GrassControl
 	GrassDensityField::Fields GrassDensityField::Read(RE::TESObjectLAND* land)
 	{
 		constexpr int PaintedLayers = 6;
-		constexpr int BaseLayer = PaintedLayers;  // The quadrant's default texture fills unpainted weight
+		constexpr int BaseLayer = PaintedLayers;
 		constexpr int QuadrantSide = 17;
+		constexpr int QuadrantVertices = QuadrantSide * QuadrantSide;
+		constexpr int PatchStep = 2;
+		constexpr int PatchesPerSide = (QuadrantSide - 1) / PatchStep;
+		constexpr std::array PatchVertexOffsets{
+			0, 1, 2,
+			QuadrantSide, QuadrantSide + 1, QuadrantSide + 2,
+			2 * QuadrantSide, 2 * QuadrantSide + 1, 2 * QuadrantSide + 2
+		};
 		constexpr int FullWeight = 255;
 		constexpr int MinPaintedWeight = 25;
+		constexpr int BaseSubtractedLayers = 5;  // The engine leaves the last painted layer out of base coverage
 
 		const auto* data = land ? land->loadedData : nullptr;
 		if (!data)
@@ -165,14 +171,14 @@ namespace GrassControl
 
 		const auto* setting = globals::settings::grassTextureThreshold;
 		const float threshold = setting ? std::max(0.0f, setting->GetFloat()) : 0.0f;
-		const auto textureCutoff = static_cast<int>((threshold > 1.0f ? 0.9f : threshold) * FullWeight);
-		const int fullPaintCutoff = std::max(MinPaintedWeight, textureCutoff);
+		const float clampedThreshold = threshold > 1.0f ? 0.9f : threshold;
+		const auto textureCutoff = static_cast<int>(clampedThreshold * FullWeight);
 
 		struct Coverage
 		{
 			std::shared_ptr<GrassDensityField> field;
 			float density;
-			std::uint8_t layerMask = 0;
+			std::array<std::uint8_t, BaseLayer + 1> layerCount{};
 		};
 
 		std::unordered_map<RE::FormID, Coverage> coverage;
@@ -182,14 +188,12 @@ namespace GrassControl
 			if (layer < PaintedLayers)
 				return data->quadTextures[quadrant][layer];
 
-			auto* texture = data->defQuadTextures[quadrant];
-			return texture ? texture : RE::TESLandTexture::GetDefaultLandTexture();
+			return data->defQuadTextures[quadrant];
 		};
 
-		// Terrain must remain loaded while copying
 		for (int quadrant = 0; quadrant < 4; ++quadrant) {
 			for (auto& [id, entry] : coverage)
-				entry.layerMask = 0;
+				entry.layerCount.fill(0);
 
 			for (int layer = 0; layer <= BaseLayer; ++layer) {
 				for (const auto* grass : TextureGrasses(layerTexture(quadrant, layer))) {
@@ -199,7 +203,45 @@ namespace GrassControl
 						entry.field = std::make_shared<GrassDensityField>();
 						entry.density = static_cast<float>(grass->GetDensity()) * 0.01f;
 					}
-					entry.layerMask |= static_cast<std::uint8_t>(1 << layer);
+					++entry.layerCount[layer];
+				}
+			}
+
+			const auto& quadrantWeights = data->percents[quadrant];
+			const auto weightAt = [&](int vertex, int layer) {
+				return static_cast<std::uint8_t>(quadrantWeights[vertex][layer]);
+			};
+
+			std::array<std::uint8_t, QuadrantVertices> paintedLayers{};
+			for (int vertex = 0; vertex < QuadrantVertices; ++vertex) {
+				for (int layer = 0; layer < PaintedLayers; ++layer) {
+					if (weightAt(vertex, layer) > MinPaintedWeight)
+						paintedLayers[vertex] |= static_cast<std::uint8_t>(1 << layer);
+				}
+			}
+
+			struct PatchCoverage
+			{
+				std::array<std::uint8_t, PaintedLayers> layers{};
+				std::uint8_t count = 0;
+			};
+
+			// Count patches at each vertex so shared edges can average their coverage
+			std::array<PatchCoverage, QuadrantVertices> patches{};
+			for (int patchIndex = 0; patchIndex < PatchesPerSide * PatchesPerSide; ++patchIndex) {
+				const int x = (patchIndex % PatchesPerSide) * PatchStep;
+				const int y = (patchIndex / PatchesPerSide) * PatchStep;
+				const int firstVertex = y * QuadrantSide + x;
+
+				std::uint8_t layers = 0;
+				for (const int offset : PatchVertexOffsets)
+					layers |= paintedLayers[firstVertex + offset];
+
+				for (const int offset : PatchVertexOffsets) {
+					auto& patch = patches[firstVertex + offset];
+					++patch.count;
+					for (int layer = 0; layer < PaintedLayers; ++layer)
+						patch.layers[layer] += (layers & (1 << layer)) != 0;
 				}
 			}
 
@@ -209,42 +251,39 @@ namespace GrassControl
 
 			for (int y = 0; y < QuadrantSide; ++y) {
 				for (int x = 0; x < QuadrantSide; ++x) {
-					const auto& weights = data->percents[quadrant][y * QuadrantSide + x];
-					int paintedWeight = 0;
-					std::uint8_t fullLayers = 0;
-					std::uint8_t faintLayers = 0;
+					int subtractedWeight = 0;
+					std::array<float, BaseLayer + 1> layerCoverage{};
+
+					const int vertex = y * QuadrantSide + x;
+					const auto& patch = patches[vertex];
+					const float invPatchCount = 1.0f / patch.count;
+
 					for (int layer = 0; layer < PaintedLayers; ++layer) {
-						const auto weight = static_cast<std::uint8_t>(weights[layer]);
-						paintedWeight += weight;
-						if (weight > fullPaintCutoff)
-							fullLayers |= static_cast<std::uint8_t>(1 << layer);
-						else if (weight > textureCutoff)
-							faintLayers |= static_cast<std::uint8_t>(1 << layer);
+						const auto weight = weightAt(vertex, layer);
+						if (layer < BaseSubtractedLayers)
+							subtractedWeight += weight;
+
+						// Keep light paint sparse outside qualifying patches
+						if (weight > textureCutoff)
+							layerCoverage[layer] = std::lerp(static_cast<float>(weight) / FullWeight, 1.0f, patch.layers[layer] * invPatchCount);
 					}
-					if (FullWeight - paintedWeight > textureCutoff)
-						fullLayers |= 1 << BaseLayer;
+
+					layerCoverage[BaseLayer] = 1.0f - static_cast<float>(subtractedWeight) / FullWeight > clampedThreshold ? 1.0f : 0.0f;
 
 					const int index = (y + quadrantY + Border) * Side + x + quadrantX + Border;
 					++contributors[index];
 
+					// Each texture can contribute the same grass type
 					for (auto& [id, entry] : coverage) {
-						if (entry.layerMask & fullLayers) {
-							entry.field->values[index] += entry.density;
-						} else if (const auto layers = entry.layerMask & faintLayers) {
-							// Keep sparse grass where paint is too faint for full density
-							int weight = 0;
-							for (int layer = 0; layer < PaintedLayers; ++layer) {
-								if (layers & (1 << layer))
-									weight += static_cast<std::uint8_t>(weights[layer]);
-							}
-							entry.field->values[index] += entry.density * static_cast<float>(weight) / FullWeight;
-						}
+						float weight = 0.0f;
+						for (int layer = 0; layer <= BaseLayer; ++layer)
+							weight += layerCoverage[layer] * entry.layerCount[layer];
+						entry.field->values[index] += entry.density * weight;
 					}
 				}
 			}
 		}
 
-		// Average shared edges to prevent quadrant seams
 		Fields fields;
 		for (auto& [id, entry] : coverage) {
 			for (std::size_t i = 0; i < entry.field->values.size(); ++i) {
@@ -318,7 +357,7 @@ namespace GrassControl
 			y += offset.y;
 		}
 
-		// Unblended fields have an unfilled border, so stay within the cell
+		// Unblended fields have no border samples
 		const float minimum = hasBorder ? 0.0f : float(Border);
 		const float maximum = hasBorder ? float(Side - 1) : float(Side - Border - 1);
 		const float gridX = std::clamp(x / Step + float(Border), minimum, maximum);

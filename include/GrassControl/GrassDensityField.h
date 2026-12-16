@@ -21,6 +21,7 @@ namespace GrassControl
 		static Warp MakeWarp(int cellX, int cellY) noexcept;
 		static GrassDensityField Blend(const std::array<const GrassDensityField*, 9>& fields, const std::array<bool, 9>& present, std::shared_ptr<const Warp> warp = {});
 		static std::vector<RE::TESGrass*> TextureGrasses(RE::TESLandTexture* texture);
+		// Caller keeps the terrain loaded while reading its texture weights
 		static Fields Read(RE::TESObjectLAND* land);
 		static Fields BlendNeighborhood(const std::array<std::shared_ptr<const Fields>, 9>& neighbors, std::shared_ptr<const Warp> warp);
 

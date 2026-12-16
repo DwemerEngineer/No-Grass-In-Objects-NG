@@ -154,6 +154,7 @@ namespace GrassControl
 			float width;
 			float halfSpacing;  // Maximum jitter per axis
 			float densityMultiplier = 1.0f;
+			std::uint32_t densityPass = 0;
 		};
 
 		class BackgroundPriority : public oneapi::tbb::task_scheduler_observer
@@ -223,7 +224,7 @@ namespace GrassControl
 		float LandShade(float x, float y, float roll, float colorRange) const;
 
 		static void ApplyRuntimeParams(Patch& patch, const RE::CreateGrassParams& params);
-		bool Queue(RE::BGSGrassManager* manager, const RE::CreateGrassParams& params, RE::BSMultiStreamInstanceTriShape* shape, std::uint32_t cellSide = 0, std::uint32_t first = 0, std::uint32_t end = 0, const RE::NiPoint2* origin = nullptr);
+		bool Queue(RE::BGSGrassManager* manager, const RE::CreateGrassParams& params, RE::BSMultiStreamInstanceTriShape* shape, std::uint32_t cellSide = 0, std::uint32_t first = 0, std::uint32_t end = 0, const RE::NiPoint2* origin = nullptr, std::uint32_t densityPass = 0);
 		Patch& NextPatch(std::size_t candidates);
 		void Publish(Patch& patch, std::size_t candidates);
 		void Dispatch();
