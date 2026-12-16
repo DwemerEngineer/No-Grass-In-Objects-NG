@@ -28,6 +28,7 @@ namespace GrassControl::Config
 
 	inline bool SuperDenseGrass = false;
 	inline int SuperDenseMode = 8;
+	inline std::string SuperDenseGrassExceptions = "";
 	inline bool ProfilerReport = false;
 	inline bool UseGrassCache = false;
 	inline bool ExtendGrassDistance = false;
@@ -85,6 +86,7 @@ namespace GrassControl::Config
 		{ "RayCastConfig", "Ray-cast-error-message", &RayCastError, ";Show warnings when repeated physics queries fail. Failed queries allow fallback placement, which can leave grass inside objects." },
 		{ "GrassConfig", "Super-dense-grass", &SuperDenseGrass, ";Enable much more grass without having to change mod files." },
 		{ "GrassConfig", "Super-dense-mode", &SuperDenseMode, ";How the super dense mode is achieved. Not recommended to change for normal play. This does nothing unless you enable SuperDenseGrass setting.7 is normal game(meaning nothing is actually changed), 6 or less would be much less grass, 8 is dense, 9 is ?, 10 + is probably crash city." },
+		{ "GrassConfig", "Super-dense-grass-exceptions", &SuperDenseGrassExceptions, ";Grass forms that keep their normal placement density. Enter GRAS records as FormID:Plugin pairs separated by semicolons." },
 		{ "GrassConfig", "Profiler-report", &ProfilerReport, ";Whether to track how much time is taken to generate grass. Whenever you open console the result is reported. Try disabling all settings except profiler, go to game and in main menu 'coc riverwood', after loading open console to see normal game time. Then enable settings and check again how it changed. Remember to coc from main menu instead of loading save because it might not be accurate otherwise." },
 		{ "GrassConfig", "Use-grass-cache", &UseGrassCache, ";This will generate cache files in /Data/Grass/ and use those when we have them. Any time you change anything with your mod setup you must delete the contents of that directory so new cache can be generated or you will have bugs like floating grass or still grass in objects(that were changed by mods)." },
 		{ "GrassConfig", "Extend-grass-distance", &ExtendGrassDistance, ";Set true if you want to enable extended grass distance mode. This will allow grass to appear outside of loaded cells.Relevant ini settings : SkyrimPrefs.ini[Grass] fGrassStartFadeDistance" },

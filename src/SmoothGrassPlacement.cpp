@@ -260,7 +260,7 @@ namespace GrassControl
 
 			auto param = MakeGrassParam(*grass);
 			const float spacing = std::max(static_cast<float>(minimumSize->GetInteger()), param.positionRange);
-			const auto candidatesPerSide = SmoothCandidatesPerSide(spacing, static_cast<float>(placementManager->grassPatchSize) * 2.0f);
+			const auto candidatesPerSide = SmoothCandidatesPerSide(spacing, PatchHalfWidth(placementManager, id) * 2.0f);
 			if (!candidatesPerSide)
 				continue;
 

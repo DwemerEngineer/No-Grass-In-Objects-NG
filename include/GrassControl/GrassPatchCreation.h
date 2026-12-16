@@ -21,6 +21,7 @@ namespace GrassControl
 		GrassPatchCreation& operator=(const GrassPatchCreation&) = delete;
 
 		static void Enable();
+		static void SetSuperDenseExceptions(std::unique_ptr<const Util::CachedFormList> exceptions);
 		static RE::TESObjectCELL* GetCell();
 		static int ShapeCoordinate(int cell);  // Block corners for extended grass, block indices otherwise
 		static void LimitParallelism(bool limit);
@@ -204,6 +205,8 @@ namespace GrassControl
 
 		static SharedArena& GetSharedArena(unsigned int concurrency);
 
+		static float NormalPatchHalfWidth(const RE::BGSGrassManager* manager);
+		static float PatchHalfWidth(const RE::BGSGrassManager* manager, RE::FormID grassID);
 		static bool UseCentredShapes(const RE::BGSGrassManager* manager);  // Centred shapes store positions with finer precision than block corners
 		static float CentredOrigin(int cell, int& key, float spacing) noexcept;
 		static std::uint32_t SmoothCandidatesPerSide(float spacing, float patchWidth);
@@ -246,6 +249,7 @@ namespace GrassControl
 		static float OriginCoordinate(int cell) noexcept;                                                 // Block corner relative to which instances are stored
 		static float Shade(const RE::NiColorA& color, float roll, float colorRange) noexcept;             // roll in [-1, 1]
 
+		inline static std::unique_ptr<const Util::CachedFormList> superDenseExceptions;
 		inline static GrassTerrainCache terrainCache;
 		inline static std::optional<oneapi::tbb::global_control> parallelismControl;
 		inline static bool enabled = false;

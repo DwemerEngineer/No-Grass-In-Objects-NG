@@ -6,6 +6,7 @@
 #include "GrassControl/Events.h"
 #include "GrassControl/GidFileCache.h"
 #include "GrassControl/Globals.h"
+#include "GrassControl/GrassPatchCreation.h"
 #include "GrassControl/PhysicsRaycast.h"
 #include "GrassControl/RaycastHelper.h"
 #include "GrassControl/Util.h"
@@ -28,6 +29,9 @@ namespace GrassControl::Plugin
 
 	static std::unique_ptr<Util::CachedFormList> LoadFormList(const std::string& forms, const std::string& settingName)
 	{
+		if (forms.empty())
+			return nullptr;
+
 		auto list = Util::CachedFormList::TryParse(forms, settingName);
 		if (list->Empty())
 			return nullptr;
@@ -36,8 +40,11 @@ namespace GrassControl::Plugin
 		return list;
 	}
 
-	static void InitializeRaycastSettings()
+	static void InitializeGrassSettings()
 	{
+		if (Config::SuperDenseGrass)
+			GrassPatchCreation::SetSuperDenseExceptions(LoadFormList(Config::SuperDenseGrassExceptions, "Super-dense-grass-exceptions"));
+
 		if (Config::RayCast || Config::GrassCliffs) {
 			auto cachedList = LoadFormList(Config::RayCastIgnoreForms, "Ray-cast-ignore-forms");
 			auto cachedTextureList = LoadFormList(Config::RayCastTextureForms, "Ray-cast-texture-forms");
@@ -77,7 +84,7 @@ namespace GrassControl::Plugin
 					break;
 
 				case MessagingInterface::kDataLoaded:
-					InitializeRaycastSettings();
+					InitializeGrassSettings();
 					mainMenuUpdates = 0;
 					CollisionGrid::Start();
 					Events::Register();

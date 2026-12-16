@@ -144,6 +144,23 @@ namespace GrassControl
 		enabled = true;
 	}
 
+	void GrassPatchCreation::SetSuperDenseExceptions(std::unique_ptr<const Util::CachedFormList> exceptions)
+	{
+		superDenseExceptions = std::move(exceptions);
+	}
+
+	float GrassPatchCreation::NormalPatchHalfWidth(const RE::BGSGrassManager* manager)
+	{
+		return static_cast<float>(manager->grassEvalSize) * GrassDensityField::Step;
+	}
+
+	float GrassPatchCreation::PatchHalfWidth(const RE::BGSGrassManager* manager, RE::FormID grassID)
+	{
+		if (superDenseExceptions && superDenseExceptions->Contains(grassID))
+			return NormalPatchHalfWidth(manager);
+		return static_cast<float>(manager->grassPatchSize);
+	}
+
 	int GrassPatchCreation::ShapeCoordinate(int cell)
 	{
 		// Match engine truncation toward zero
@@ -398,19 +415,32 @@ namespace GrassControl
 		if (!validRange)
 			return false;
 
-		const float patchWidth = static_cast<float>(manager->grassPatchSize) * 2.0f;
+		const float engineHalfWidth = static_cast<float>(manager->grassPatchSize);
+		const float halfWidth = cellSlice ? engineHalfWidth : PatchHalfWidth(manager, grass.grassFormID);
+		const float patchWidth = halfWidth * 2.0f;
 		const float sideCount = cellSlice ? static_cast<float>(cellSide) : std::min(patchWidth / grass.positionRange, patchWidth / static_cast<float>(minimumSpacing));
+
+		if (halfWidth != engineHalfWidth && sideCount < 1.0f)
+			return true;
+
 		if (!std::isfinite(sideCount) || sideCount < 1.0f || sideCount > 65535.0f)
 			return false;
 
 		const auto candidatesPerSide = cellSlice ? cellSide : static_cast<std::uint32_t>(sideCount);
 		const auto candidates = cellSlice ? std::size_t(end - first) : static_cast<std::size_t>(candidatesPerSide) * candidatesPerSide;
+
 		auto& patch = NextPatch(candidates);
 		patch.cliff = nullptr;
 		patch.shape = shape;
 		patch.params = params;
 		patch.grass = grass;
 		patch.start = *params.grassPatchStart;
+		if (halfWidth != engineHalfWidth) {
+			// The engine starts the patch half its width away from the terrain sample
+			const float inset = engineHalfWidth - halfWidth;
+			patch.start.x += inset;
+			patch.start.y += inset;
+		}
 		patch.origin = origin ? *origin : RE::NiPoint2{ OriginCoordinate(params.CellX), OriginCoordinate(params.CellY) };
 		ApplyRuntimeParams(patch, params);
 
