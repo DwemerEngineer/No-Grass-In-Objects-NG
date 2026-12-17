@@ -203,11 +203,12 @@ namespace GrassControl
 		if (!std::isfinite(spacing) || spacing <= 0.0f || patchWidth <= 0.0f || patchStride <= 0.0f)
 			return 0;
 
-		const float patchCandidatesPerSide = std::floor(patchWidth / spacing);
-		if (patchCandidatesPerSide < 1.0f)
+		// Round over two patches so wide spacing loses less to truncation, never fewer than one patch gives
+		const float pairCandidatesPerSide = std::floor(patchWidth * 2.0f / spacing);
+		if (pairCandidatesPerSide < 1.0f)
 			return 0;
 
-		return static_cast<std::uint32_t>(std::clamp(std::lround((CellSize / patchStride) * patchCandidatesPerSide), 1L, 4096L));
+		return static_cast<std::uint32_t>(std::clamp(std::lround((CellSize / (patchStride * 2.0f)) * pairCandidatesPerSide), 1L, 4096L));
 	}
 
 	// param and start must outlive the result
