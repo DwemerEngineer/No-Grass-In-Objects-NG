@@ -201,6 +201,7 @@ namespace GrassControl
 
 		GrassPatchCreation patchCreation(cell, abort);
 		patchCreation.CollectCliffSurfaces(fromCache);
+		patchCreation.CollectShapeSnapshots();
 		if (*abort) {
 			DistantGrass::ClearCellAddGrassTask(cell, abort);
 			return;

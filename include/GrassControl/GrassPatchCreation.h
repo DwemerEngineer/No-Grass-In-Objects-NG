@@ -45,6 +45,7 @@ namespace GrassControl
 		void PrepareSmooth(RE::BGSGrassManager* manager, bool fromCache);
 
 		void CollectCliffSurfaces(bool fromCache);
+		void CollectShapeSnapshots() const;  // Before grassCreateLock
 
 		template <class F>
 		void PlaceGrass(RE::BGSGrassManager* manager, bool fromCache, F&& placeNative)

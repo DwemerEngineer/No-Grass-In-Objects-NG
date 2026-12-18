@@ -572,7 +572,6 @@ namespace GrassControl
 		if (disabled) {
 			std::scoped_lock cacheLock(shapeCache.mutex);
 			shapeCache.snapshots.clear();
-			shapeCache.snapshotsTaken = std::chrono::steady_clock::now();
 		}
 
 		resources.Reset();
@@ -768,40 +767,73 @@ namespace GrassControl
 		if (!cell || !cell->IsAttached())
 			return nullptr;
 
-		std::shared_ptr<const SceneGeometry::ShapeSnapshot> snapshot;
-		{
-			std::scoped_lock cacheLock(shapeCache.mutex);
-			const auto now = std::chrono::steady_clock::now();
-			if (now - shapeCache.snapshotsTaken > std::chrono::seconds(2)) {
-				shapeCache.snapshots.clear();
-				shapeCache.snapshotsTaken = now;
-			}
+		// Callers hold grassCreateLock, and the main thread can wait on it under the renderer lock, so a miss never captures here
+		std::scoped_lock cacheLock(shapeCache.mutex);
+		const auto it = shapeCache.snapshots.find(handle.native_handle());
+		return it != shapeCache.snapshots.end() ? it->second : nullptr;
+	}
 
-			if (const auto it = shapeCache.snapshots.find(handle.native_handle()); it != shapeCache.snapshots.end())
-				snapshot = it->second;
+	void PhysicsRaycast::CaptureShapeSnapshots(RE::TESObjectCELL* cell, const RaycastHelper& settings)
+	{
+		const auto* coordinates = cell && !cell->IsInteriorCell() ? cell->GetCoordinates() : nullptr;
+		const auto* world = cell ? cell->GetRuntimeData().worldSpace : nullptr;
+		if (!coordinates || !world || (settings.partIgnoredObjects.empty() && settings.cliffObjects.empty()))
+			return;
+
+		std::shared_lock lock(queryMutex);
+		if (queriesDisabled)
+			return;
+
+		std::vector<RE::NiPointer<RE::TESObjectREFR>> references;
+		const auto retain = [&](RE::TESObjectREFR* reference) {
+			const auto* base = reference->GetBaseObject();
+			const auto ignored = base ? settings.partIgnoredObjects.find(base->GetFormID()) : settings.partIgnoredObjects.end();
+			const bool hasShapeRule = base && ((ignored != settings.partIgnoredObjects.end() && !ignored->second.ignoredShapes.empty()) || settings.CliffShapeRule(base->GetFormID()));
+			
+			if (hasShapeRule && !reference->IsDisabled())
+				references.emplace_back(reference);
+			
+			return RE::BSContainer::ForEachResult::kContinue;
+		};
+
+		// Rays from this cell can hit objects in its neighbors
+		for (int dy = -1; dy <= 1; ++dy) {
+			for (int dx = -1; dx <= 1; ++dx) {
+				const auto it = world->cellMap.find(RE::CellID{ static_cast<std::int16_t>(coordinates->cellY + dy), static_cast<std::int16_t>(coordinates->cellX + dx) });
+				if (auto* target = it != world->cellMap.end() ? it->second : nullptr; target && target->IsAttached())
+					target->ForEachReference(retain);
+			}
 		}
 
-		if (!snapshot) {
-			auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
-			if (!renderer)
-				return nullptr;
-
-			std::optional<SceneGeometry::ShapeSnapshot> captured;
-			{
-				renderer->Lock();
-				const SKSE::stl::scope_exit rendererLock([renderer] { renderer->Unlock(); });
-
-				RE::NiPointer<RE::NiAVObject> root(reference->Get3D());
-				if (root)
-					captured = SceneGeometry::CaptureShapes(root.get());
-			}
-
-			// Cache failures to avoid a scene walk per candidate
-			snapshot = captured ? std::make_shared<const SceneGeometry::ShapeSnapshot>(std::move(*captured)) : std::make_shared<const SceneGeometry::ShapeSnapshot>();
-			std::scoped_lock cacheLock(shapeCache.mutex);
-			shapeCache.snapshots.try_emplace(handle.native_handle(), snapshot);
+		if (auto* persistent = world->persistentCell) {
+			persistent->ForEachReference([&](RE::TESObjectREFR* reference) {
+				const auto position = reference->GetPosition();
+				const int refX = static_cast<int>(std::floor(position.x / CollisionGrid::CellGeometry::CellSize));
+				const int refY = static_cast<int>(std::floor(position.y / CollisionGrid::CellGeometry::CellSize));
+				
+				if (std::abs(refX - coordinates->cellX) > 1 || std::abs(refY - coordinates->cellY) > 1)
+					return RE::BSContainer::ForEachResult::kContinue;
+				
+				return retain(reference);
+			});
 		}
 
-		return snapshot;
+		auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
+		if (references.empty() || !renderer)
+			return;
+
+		renderer->Lock();
+		const SKSE::stl::scope_exit rendererLock([renderer] { renderer->Unlock(); });
+		std::scoped_lock cacheLock(shapeCache.mutex);
+		
+		for (const auto& reference : references) {
+			std::optional<SceneGeometry::ShapeSnapshot> shapes;
+			if (RE::NiPointer<RE::NiAVObject> root(reference->Get3D()); root)
+				shapes = SceneGeometry::CaptureShapes(root.get());
+
+			// Cache failures too so lookups stay cheap
+			shapeCache.snapshots.insert_or_assign(reference->GetHandle().native_handle(),
+				shapes ? std::make_shared<const SceneGeometry::ShapeSnapshot>(std::move(*shapes)) : std::make_shared<const SceneGeometry::ShapeSnapshot>());
+		}
 	}
 }

@@ -123,6 +123,14 @@ namespace GrassControl
 		cliffSurfaces = std::move(surfaces);
 	}
 
+	void GrassPatchCreation::CollectShapeSnapshots() const
+	{
+		if (!enabled || !cell || !settings || !settings->Valid || *abort || !(Config::RayCast || Config::GrassCliffs))
+			return;
+
+		PhysicsRaycast::GetSingleton().CaptureShapeSnapshots(cell, *settings);
+	}
+
 	bool GrassPatchCreation::AddCliffGrass(RE::BGSGrassManager* manager, const CliffSurfaces::Grid& surfaces)
 	{
 		if (surfaces.Areas().empty() || *abort)

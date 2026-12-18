@@ -67,6 +67,9 @@ namespace GrassControl
 
 		bool IsCliffShapeAllowed(const HitResult& hit, RE::NiPoint3 position, const CliffObject& rule);
 
+		// Takes the renderer lock, so call it before grassCreateLock. Shape checks only read what this captured.
+		void CaptureShapeSnapshots(RE::TESObjectCELL* cell, const RaycastHelper& settings);
+
 		static bool ValidateSettings(const RaycastHelper& settings);
 
 		static bool ValidPoint(float x, float y, float z);
@@ -149,12 +152,11 @@ namespace GrassControl
 			return memory;
 		}
 
-		// Share snapshots to avoid repeated scene walks under the renderer lock
+		// Snapshots captured before grassCreateLock, keyed by reference handle
 		struct ShapeCache
 		{
 			std::mutex mutex;
 			std::unordered_map<std::uint32_t, std::shared_ptr<const SceneGeometry::ShapeSnapshot>> snapshots;
-			std::chrono::steady_clock::time_point snapshotsTaken = std::chrono::steady_clock::now();
 		};
 
 		struct alignas(16) BoxInfo

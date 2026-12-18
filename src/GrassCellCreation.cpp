@@ -205,6 +205,7 @@ namespace GrassControl::DistantGrass
 		const bool requireCollision = build == GrassState::Active && GrassPatchCreation::NeedsCollision(manager, fromCache);
 		GrassPatchCreation patchCreation(cell, abort);
 		patchCreation.CollectCliffSurfaces(fromCache);
+		patchCreation.CollectShapeSnapshots();
 
 		// The task may have changed while collecting surfaces
 		RE::BSSpinLockGuard grassLock(cell->grassCreateLock);
