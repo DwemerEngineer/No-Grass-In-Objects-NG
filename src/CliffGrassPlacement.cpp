@@ -134,11 +134,15 @@ namespace GrassControl
 		bool complete = true;
 
 		for (const auto& area : surfaces.Areas()) {
-			for (auto* grass : GrassDensityField::TextureGrasses(area.texture)) {
+			auto* texture = area.texture;
+			if (texture->textureGrassList.empty())
+				texture = CliffSurfaces::GetTextureIndex().Find(texture->textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse), true);
+
+			for (auto* grass : GrassDensityField::TextureGrasses(texture)) {
 				if (*abort)
 					break;
 
-				const auto seed = CellSeed(coordinates->cellX, coordinates->cellY) ^ grass->GetFormID() ^ std::rotl(area.texture->GetFormID(), 13);
+				const auto seed = CellSeed(coordinates->cellX, coordinates->cellY) ^ grass->GetFormID() ^ std::rotl(texture->GetFormID(), 13);
 				complete &= AddCliffGrassType(manager, *grass, seed, surfaces, area);
 			}
 		}

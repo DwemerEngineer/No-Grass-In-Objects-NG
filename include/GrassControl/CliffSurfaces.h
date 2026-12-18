@@ -119,7 +119,7 @@ namespace GrassControl::CliffSurfaces
 		std::unordered_map<std::string, RE::TESLandTexture*> byPath;
 		std::unordered_map<std::string, RE::TESLandTexture*> byStem;
 
-		RE::TESLandTexture* Find(std::string_view texturePath) const;
+		RE::TESLandTexture* Find(std::string_view texturePath, bool resolveGrass = false) const;
 	};
 
 	inline constexpr std::uint32_t MaxNodesPerCliff = 4096;

@@ -37,12 +37,15 @@ namespace GrassControl::CliffSurfaces
 		return Util::StringHelpers::ToLower(EditorIDFor(texture)).find("nograss") != std::string::npos;
 	}
 
-	RE::TESLandTexture* TextureIndex::Find(std::string_view texturePath) const
+	RE::TESLandTexture* TextureIndex::Find(std::string_view texturePath, bool resolveGrass) const
 	{
 		const auto path = NormalizeTexturePath(texturePath);
 		const auto exact = byPath.find(path);
 
 		if (exact != byPath.end()) {
+			if (!resolveGrass)
+				return exact->second;
+
 			auto& grass = RE::GetGrassList(exact->second);
 			// Do not replace an empty seasonal swap with grass from another texture
 			if (!grass.empty() || std::addressof(grass) != std::addressof(exact->second->textureGrassList))
