@@ -123,8 +123,11 @@ namespace GrassControl
 		cliffSurfaces = std::move(surfaces);
 	}
 
-	void GrassPatchCreation::CollectShapeSnapshots() const
+	void GrassPatchCreation::CollectShapeSnapshots(bool fromCache) const
 	{
+		if (fromCache || (Config::OnlyLoadFromCache && !WritesCache()))
+			return;
+
 		if (!enabled || !cell || !settings || !settings->Valid || *abort || !(Config::RayCast || Config::GrassCliffs))
 			return;
 

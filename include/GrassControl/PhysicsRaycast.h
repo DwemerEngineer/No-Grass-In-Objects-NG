@@ -152,11 +152,22 @@ namespace GrassControl
 			return memory;
 		}
 
-		// Snapshots captured before grassCreateLock, keyed by reference handle
+		// Capture shape snapshots before taking grassCreateLock
 		struct ShapeCache
 		{
-			std::mutex mutex;
-			std::unordered_map<std::uint32_t, std::shared_ptr<const SceneGeometry::ShapeSnapshot>> snapshots;
+			struct Entry
+			{
+				RE::ObjectRefHandle handle;
+				std::shared_ptr<const SceneGeometry::ShapeSnapshot> shapes;
+				const void* root = nullptr;  // 3D identity
+				RE::NiTransform transform;
+			};
+
+			// Drop snapshots of unloaded 3D
+			void Prune();
+
+			std::mutex mutex;  // Lock after the renderer when both are needed
+			std::unordered_map<std::uint32_t, Entry> snapshots;
 		};
 
 		struct alignas(16) BoxInfo
