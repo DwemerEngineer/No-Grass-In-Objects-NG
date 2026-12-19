@@ -80,7 +80,7 @@ namespace GrassControl
 
 		try {
 			auto fields = std::make_shared<const DensityFields>(GrassDensityField::Read(land));
-			terrainCache.Publish(world->GetFormID(), coordinates->cellX, coordinates->cellY, fields);
+			terrainCache.Publish({ world->GetFormID(), coordinates->cellX, coordinates->cellY }, fields);
 			return fields;
 		} catch (const std::bad_alloc&) {
 			logger::warn("Unable to copy grass terrain; neighboring cells will use their available coverage.");
@@ -106,7 +106,7 @@ namespace GrassControl
 		const auto* coordinates = cell->GetCoordinates();
 		const auto* world = cell->GetRuntimeData().worldSpace;
 		try {
-			auto neighbors = terrainCache.Neighborhood(world->GetFormID(), coordinates->cellX, coordinates->cellY);
+			auto neighbors = terrainCache.Neighborhood({ world->GetFormID(), coordinates->cellX, coordinates->cellY });
 			neighbors[4] = std::move(cellFields);
 
 			auto warp = std::make_shared<const GrassDensityField::Warp>(GrassDensityField::MakeWarp(coordinates->cellX, coordinates->cellY));

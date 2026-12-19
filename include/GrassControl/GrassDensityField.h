@@ -31,20 +31,5 @@ namespace GrassControl
 		RE::NiPoint2 WarpOffset(float x, float y) const noexcept;  // Requires warp
 	};
 
-	class GrassTerrainCache
-	{
-	public:
-		using Fields = GrassDensityField::Fields;
-		using Snapshot = std::shared_ptr<const Fields>;
-		using Key = Util::WorldCellKey;
-		inline static constexpr std::size_t Capacity = 256;
-
-		void Publish(std::uint32_t world, int x, int y, Snapshot fields);
-		std::array<Snapshot, 9> Neighborhood(std::uint32_t world, int x, int y);
-		void Clear();
-
-	private:
-		std::mutex mutex;
-		Util::EvictingCache<Key, Snapshot, Util::EvictionOrder::Fifo, Key::Hash> tiles;
-	};
+	using GrassTerrainCache = Util::TerrainCache<GrassDensityField::Fields, 256>;
 }

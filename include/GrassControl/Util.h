@@ -243,6 +243,51 @@ namespace GrassControl::Util
 		std::list<K> evictionQueue;
 	};
 
+	template <class T, std::size_t Capacity, EvictionOrder Order = EvictionOrder::Fifo>
+	class TerrainCache
+	{
+	public:
+		using Snapshot = std::shared_ptr<const T>;
+
+		bool Contains(const WorldCellKey& key)
+		{
+			// Refresh the LRU entry on a hit
+			std::scoped_lock lock(mutex);
+			return tiles.Find(key) != nullptr;
+		}
+
+		void Publish(const WorldCellKey& key, Snapshot snapshot)
+		{
+			std::scoped_lock lock(mutex);
+			tiles.InsertOrAssign(key, std::move(snapshot), Capacity);
+		}
+
+		std::array<Snapshot, 9> Neighborhood(const WorldCellKey& key)
+		{
+			std::array<Snapshot, 9> result{};
+			std::scoped_lock lock(mutex);
+
+			for (int dy = -1; dy <= 1; ++dy) {
+				for (int dx = -1; dx <= 1; ++dx) {
+					if (const auto* entry = tiles.Find({ key.world, key.x + dx, key.y + dy }))
+						result[(dy + 1) * 3 + dx + 1] = *entry;
+				}
+			}
+
+			return result;
+		}
+
+		void Clear()
+		{
+			std::scoped_lock lock(mutex);
+			tiles.Clear();
+		}
+
+	private:
+		std::mutex mutex;
+		EvictingCache<WorldCellKey, Snapshot, Order, WorldCellKey::Hash> tiles;
+	};
+
 	namespace CaseInsensitiveString
 	{
 		inline constexpr unsigned char Fold(unsigned char c) noexcept

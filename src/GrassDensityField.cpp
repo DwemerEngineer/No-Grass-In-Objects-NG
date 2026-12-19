@@ -371,31 +371,4 @@ namespace GrassControl
 		const int index = lowerY * Side + lowerX;
 		return Bilerp(values[index], values[index + 1], values[index + Side], values[index + Side + 1], tx, ty);
 	}
-
-	void GrassTerrainCache::Publish(std::uint32_t world, int x, int y, Snapshot fields)
-	{
-		std::scoped_lock lock(mutex);
-		tiles.InsertOrAssign(Key{ world, x, y }, std::move(fields), Capacity);
-	}
-
-	std::array<GrassTerrainCache::Snapshot, 9> GrassTerrainCache::Neighborhood(std::uint32_t world, int x, int y)
-	{
-		std::array<Snapshot, 9> result{};
-		std::scoped_lock lock(mutex);
-
-		for (int dy = -1; dy <= 1; ++dy) {
-			for (int dx = -1; dx <= 1; ++dx) {
-				if (const auto* entry = tiles.Find(Key{ world, x + dx, y + dy }))
-					result[NeighborIndex(dx, dy)] = *entry;
-			}
-		}
-
-		return result;
-	}
-
-	void GrassTerrainCache::Clear()
-	{
-		std::scoped_lock lock(mutex);
-		tiles.Clear();
-	}
 }

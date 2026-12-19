@@ -56,7 +56,7 @@ namespace GrassControl
 		}
 
 	private:
-		using DensityFields = GrassTerrainCache::Fields;
+		using DensityFields = GrassDensityField::Fields;
 
 		inline static constexpr std::size_t InstanceHalfwords = 16;
 		inline static constexpr std::uint32_t HalfwordBytes = sizeof(std::uint16_t);
