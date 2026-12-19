@@ -9,6 +9,14 @@
 
 namespace GrassControl::Events
 {
+	RE::BSEventNotifyControl CellFullyLoadedEventHandler::ProcessEvent(const RE::TESCellFullyLoadedEvent* event, RE::BSTEventSource<RE::TESCellFullyLoadedEvent>*)
+	{
+		if (event)
+			CliffSurfaces::CaptureTerrain(event->cell);
+
+		return RE::BSEventNotifyControl::kContinue;
+	}
+
 	RE::BSEventNotifyControl MenuOpenCloseEventHandler::ProcessEvent(const RE::MenuOpenCloseEvent* a_event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*)
 	{
 		if (a_event) {

@@ -115,6 +115,7 @@ namespace GrassControl
 		{
 			const CliffSurfaces::Grid* surfaces;
 			const CliffSurfaces::Grid::Area* area;
+			const CliffSurfaces::Grid::LandNeighborhood& land;
 			RE::BSMultiStreamInstanceTriShape* shape;
 			RE::GrassParam grass;
 			RE::NiPoint2 origin;
@@ -219,7 +220,7 @@ namespace GrassControl
 		bool GenerateSmoothCell();
 
 		bool AddCliffGrass(RE::BGSGrassManager* manager, const CliffSurfaces::Grid& surfaces);
-		bool AddCliffGrassType(RE::BGSGrassManager* manager, RE::TESGrass& grass, std::uint32_t seed, const CliffSurfaces::Grid& surfaces, const CliffSurfaces::Grid::Area& area);
+		bool AddCliffGrassType(RE::BGSGrassManager* manager, RE::TESGrass& grass, std::uint32_t seed, const CliffSurfaces::Grid& surfaces, const CliffSurfaces::Grid::Area& area, const CliffSurfaces::Grid::LandNeighborhood& land);
 		void QueueCliff(const CliffBatch& batch, std::size_t first, std::size_t end);
 		void GenerateCliff(Patch& patch) const noexcept;
 		float LandShade(float x, float y, float roll, float colorRange) const;

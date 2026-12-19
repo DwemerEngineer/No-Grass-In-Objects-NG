@@ -255,22 +255,44 @@ namespace GrassControl::CliffSurfaces
 		return references;
 	}
 
-	static Grid::LandNeighborhood CollectLandNeighborhood(RE::TESObjectCELL* cell)
+	void CaptureTerrain(RE::TESObjectCELL* cell)
 	{
-		Grid::LandNeighborhood land;
-		const auto* coordinates = cell && !cell->IsInteriorCell() ? cell->GetCoordinates() : nullptr;
-		if (!coordinates)
-			return land;
+		if (!Config::GrassCliffs || !cell || cell->IsInteriorCell())
+			return;
 
-		land.cellX = coordinates->cellX;
-		land.cellY = coordinates->cellY;
-		land.cells[4] = cell->GetRuntimeData().cellLand;
+		const auto* coordinates = cell->GetCoordinates();
+		const auto* world = cell->GetRuntimeData().worldSpace;
+		const auto* land = cell->GetRuntimeData().cellLand;
+		const auto* data = land ? land->loadedData : nullptr;
+		if (!coordinates || !world || !data)
+			return;
 
-		ForEachNeighborCell(cell->GetRuntimeData().worldSpace, coordinates->cellX, coordinates->cellY, [&](RE::TESObjectCELL& neighbor, int dx, int dy) {
-			land.cells[(dy + 1) * 3 + (dx + 1)] = neighbor.GetRuntimeData().cellLand;
-		});
+		const Util::WorldCellKey key{ world->GetFormID(), coordinates->cellX, coordinates->cellY };
+		if (terrainHeights.Contains(key))
+			return;
 
-		return land;
+		try {
+			auto heights = std::make_shared<LandHeightmap>();
+			// LAND heights are relative to the base height at 0x49C0
+			const float baseHeight = std::bit_cast<float>(static_cast<std::uint32_t>(data->unk49C0));
+			for (std::size_t i = 0; i < heights->heights.size(); ++i)
+				std::ranges::transform(data->heights[i], heights->heights[i].begin(), [baseHeight](float height) { return height + baseHeight; });
+
+			terrainHeights.Publish(key, std::move(heights));
+		} catch (const std::bad_alloc&) {
+			logger::warn("Unable to copy terrain heights for cliff grass.");
+		}
+	}
+
+	Grid::LandNeighborhood GetLandNeighborhood(RE::TESObjectCELL* cell)
+	{
+		const auto* coordinates = cell ? cell->GetCoordinates() : nullptr;
+		const auto* world = cell ? cell->GetRuntimeData().worldSpace : nullptr;
+		if (!coordinates || !world)
+			return {};
+
+		const Util::WorldCellKey key{ world->GetFormID(), coordinates->cellX, coordinates->cellY };
+		return { terrainHeights.Neighborhood(key), key.x, key.y };
 	}
 
 	static bool OverlapsBounds(const RE::NiBound& bound, float minX, float minY, float maxX, float maxY)
@@ -392,8 +414,8 @@ namespace GrassControl::CliffSurfaces
 		}
 	}
 
-	Grid::Grid(std::span<const Surface> source, LandNeighborhood landNeighborhood, bool isComplete) :
-		complete(isComplete), land(landNeighborhood)
+	Grid::Grid(std::span<const Surface> source, bool isComplete) :
+		complete(isComplete)
 	{
 		if (std::ranges::none_of(source, [](const Surface& surface) { return surface.emitPatches && surface.texture != nullptr; }))
 			return;
@@ -562,35 +584,54 @@ namespace GrassControl::CliffSurfaces
 		return { std::span(indices).subspan(offsets[tile], offsets[tile + 1] - offsets[tile]), wideTriangles };
 	}
 
-	static std::optional<float> LandHeightAt(const Grid::LandNeighborhood& neighborhood, float x, float y) noexcept
+	float LandHeightmap::Sample(float x, float y) const noexcept
 	{
-		const int dx = static_cast<int>(std::floor(x / CollisionGrid::CellGeometry::CellSize)) - neighborhood.cellX;
-		const int dy = static_cast<int>(std::floor(y / CollisionGrid::CellGeometry::CellSize)) - neighborhood.cellY;
-		if (std::abs(dx) > 1 || std::abs(dy) > 1)
-			return std::nullopt;
+		// The engine selects the preceding square at shared edges
+		const int ix = (static_cast<int>(x) - 1) / 128;
+		const int iy = (static_cast<int>(y) - 1) / 128;
+		const float u = x / 128.0f - ix;
+		const float v = y / 128.0f - iy;
 
-		auto* land = neighborhood.cells[(dy + 1) * 3 + (dx + 1)];
-		if (!land || !land->loadedData)
-			return std::nullopt;
+		const auto& quad = heights[(iy / 16) * 2 + ix / 16];
+		const int index = (iy % 16) * 17 + ix % 16;
+		const float h00 = quad[index];
+		const float h10 = quad[index + 1];
+		const float h01 = quad[index + 17];
+		const float h11 = quad[index + 18];
 
-		const RE::NiPoint3 position{ x, y, 0.0f };
-		alignas(16) std::array<std::byte, 248> coordinates;
-		if (!RE::GetLandCoordData(land, coordinates.data(), &position, 5))
-			return std::nullopt;
+		// Terrain quads alternate their diagonals
+		if ((ix + iy) & 1) {
+			if (u + v > 1.0f)
+				return h11 - ((1.0f - u) * (h11 - h01) + (1.0f - v) * (h11 - h10));
 
-		float height = 0.0f;
-		RE::NiPoint3 interpolatedNormal;
-		RE::NiPoint3 normal;
-		RE::NiColorA color;
+			return h00 + u * (h10 - h00) + v * (h01 - h00);
+		}
 
-		RE::GetLandData(land, coordinates.data(), &height, &interpolatedNormal, &normal, &color);
+		if (v >= u)
+			return h00 + v * (h01 - h00) + u * (h11 - h01);
 
-		return height;
+		return h00 + u * (h10 - h00) + v * (h11 - h10);
 	}
 
-	bool Grid::SupportedAt(float x, float y, RE::TESLandTexture* texture, float height, float drop, float distance) const
+	std::optional<float> Grid::LandNeighborhood::Sample(float x, float y) const noexcept
+	{
+		constexpr float CellSize = CollisionGrid::CellGeometry::CellSize;
+		const float dx = std::floor(x / CellSize) - cellX;
+		const float dy = std::floor(y / CellSize) - cellY;
+		if (!(std::abs(dx) <= 1.0f && std::abs(dy) <= 1.0f))
+			return std::nullopt;
+
+		const auto& land = cells[(static_cast<int>(dy) + 1) * 3 + static_cast<int>(dx) + 1];
+		if (!land)
+			return std::nullopt;
+
+		return land->Sample(x - (cellX + dx) * CellSize, y - (cellY + dy) * CellSize);
+	}
+
+	bool Grid::SupportedAt(float x, float y, RE::TESLandTexture* texture, float height, float distance, const Footing& footing) const
 	{
 		constexpr float MinWallHeight = 16.0f;
+		const float drop = footing.drop;
 		const float maxWallHeight = std::max(128.0f, drop * 4.0f);
 
 		const SurfaceInfo* matching = nullptr;
@@ -637,7 +678,7 @@ namespace GrassControl::CliffSurfaces
 			return false;
 
 		// Landscape terrain supports cliff edges where the mesh meets the ground
-		const auto landHeight = LandHeightAt(land, x, y);
+		const auto landHeight = footing.land.Sample(x, y);
 		return landHeight && *landHeight >= height - drop && *landHeight <= height + maxWallHeight;
 	}
 
@@ -715,7 +756,7 @@ namespace GrassControl::CliffSurfaces
 			const float dy = dir.y * distance;
 			// Measure drops from the blade plane (tilted when fitting to slope, horizontal otherwise)
 			const float height = sample.position.z - (slopeX * dx + slopeY * dy);
-			return SupportedAt(sample.position.x + dx, sample.position.y + dy, texture, height, footing.drop, distance);
+			return SupportedAt(sample.position.x + dx, sample.position.y + dy, texture, height, distance, footing);
 		};
 
 		const bool wide = footing.reach > MidpointThreshold;
@@ -799,7 +840,7 @@ namespace GrassControl::CliffSurfaces
 		std::shared_ptr<const Grid> grid;
 		try {
 			const auto surfaces = cell->IsAttached() ? CollectCell(cell, *settings, complete) : CollectPreloaded(cell, *settings, complete);
-			grid = std::make_shared<const Grid>(surfaces, surfaces.empty() ? Grid::LandNeighborhood{} : CollectLandNeighborhood(cell), complete);
+			grid = std::make_shared<const Grid>(surfaces, complete);
 		} catch (...) {
 			{
 				std::scoped_lock lock(mutex);
@@ -830,6 +871,7 @@ namespace GrassControl::CliffSurfaces
 	void Clear()
 	{
 		std::scoped_lock lock(mutex);
+		// Retain heights for cells whose land stays loaded
 		cells.clear();
 		pendingCells.clear();
 	}

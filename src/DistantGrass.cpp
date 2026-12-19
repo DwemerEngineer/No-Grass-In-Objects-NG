@@ -162,7 +162,7 @@ namespace GrassControl::DistantGrass
 		const float range = GetGrassFadeRange();
 		const float cells = (std::max(0.0f, distance) + std::max(0.0f, range)) / 4096.0f;
 
-		int radius = !std::isfinite(cells) || cells > 32.0f ? 33 : static_cast<int>(std::ceil(cells));
+		int radius = !std::isfinite(cells) || cells > MaxGrassGridRadius ? MaxGrassGridRadius + 1 : static_cast<int>(std::ceil(cells));
 		switch (Config::DynDOLODGrassMode) {
 		case 1:
 			radius = globals::GridsToLoad() / 2;
@@ -174,10 +174,10 @@ namespace GrassControl::DistantGrass
 			break;
 		}
 
-		if (radius > 32)
-			logger::info("Calculated grass grid radius is {}; using 32. fGrassStartFadeDistance or fGrassFadeRange is probably very large.", radius);
+		if (radius > MaxGrassGridRadius)
+			logger::info("Calculated grass grid radius is {}; using {}. fGrassStartFadeDistance or fGrassFadeRange is probably very large.", radius, MaxGrassGridRadius);
 
-		gridState.grassGridRadius = std::clamp(radius, 2, 32);
+		gridState.grassGridRadius = std::clamp(radius, 2, MaxGrassGridRadius);
 		logger::info("ChosenGrassSettings: grid: {}, dist: {}, range: {}", gridState.grassGridRadius, distance, range);
 		return gridState.grassGridRadius;
 	}
@@ -188,8 +188,13 @@ namespace GrassControl::DistantGrass
 	static void LoadTerrain(RE::TESObjectCELL* cell)
 	{
 		auto* land = cell->GetLand();
-		if (!land || (land->data.flags.underlying() & LandDataLoaded) != 0)
+		if (!land)
 			return;
+
+		if ((land->data.flags.underlying() & LandDataLoaded) != 0) {
+			CliffSurfaces::CaptureTerrain(cell);
+			return;
+		}
 
 		if (!land->GetFile(-1)) {
 			land->data.flags.set(RE::OBJ_LAND::Flag::kVertexNormals_HeightMap, RE::OBJ_LAND::Flag::kVertexColors,
@@ -231,7 +236,9 @@ namespace GrassControl::DistantGrass
 		if (!cell)
 			cell = RE::CreateCellAt(RE::TESDataHandler::GetSingleton(), x, y, worldSpace);
 
-		if (cell && !IsValidLoadedCell(cell, false))
+		if (IsValidLoadedCell(cell, false))
+			CliffSurfaces::CaptureTerrain(cell);
+		else if (cell)
 			LoadTerrain(cell);
 
 		bool queue = false;
@@ -623,6 +630,11 @@ namespace GrassControl::DistantGrass
 		}
 
 		if (addType >= 0 && world) {
+			// Capture neighboring terrain before queueing grass
+			ForEachGrassCell(centerX, centerY, uGrids / 2, [&](int x, int y) {
+				CliffSurfaces::CaptureTerrain(RE::GetLoadedCell(tes, x, y));
+			});
+
 			ForEachGrassCell(centerX, centerY, std::min(grassRadius, uGrids / 2), [&](int x, int y) {
 				RE::TESObjectCELL* queue = nullptr;
 				{

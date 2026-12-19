@@ -1,5 +1,6 @@
 #pragma once
 
+#include "GrassControl/DistantGrass.h"
 #include "GrassControl/Engine.h"
 #include "GrassControl/SceneGeometry.h"
 #include "GrassControl/Util.h"
@@ -21,6 +22,13 @@ namespace GrassControl::CliffSurfaces
 		bool solid = true;
 		// Whether this surface generates grass patches for the cell
 		bool emitPatches = true;
+	};
+
+	struct LandHeightmap
+	{
+		std::array<std::array<float, 289>, 4> heights;
+
+		float Sample(float x, float y) const noexcept;
 	};
 
 	// Index cliff triangles by ground-plane tile
@@ -45,13 +53,16 @@ namespace GrassControl::CliffSurfaces
 
 		struct LandNeighborhood
 		{
-			std::array<RE::TESObjectLAND*, 9> cells{};
+			std::array<std::shared_ptr<const LandHeightmap>, 9> cells{};
 			std::int32_t cellX = 0;
 			std::int32_t cellY = 0;
+
+			std::optional<float> Sample(float x, float y) const noexcept;
 		};
 
 		struct Footing
 		{
+			const LandNeighborhood& land;
 			float reach;
 			float drop;
 			float minSlope;
@@ -61,7 +72,7 @@ namespace GrassControl::CliffSurfaces
 			bool Allows(const RE::NiPoint3& normal) const { return normal.z >= minSlope && normal.z <= maxSlope; }
 		};
 
-		explicit Grid(std::span<const Surface> source = {}, LandNeighborhood land = {}, bool complete = false);
+		explicit Grid(std::span<const Surface> source = {}, bool complete = false);
 
 		bool Complete() const { return complete; }
 
@@ -96,7 +107,7 @@ namespace GrassControl::CliffSurfaces
 
 		std::array<std::span<const std::uint32_t>, 2> TrianglesAt(float x, float y) const;
 		// Whether a grass surface, wall, or terrain lies within drop of the expected height
-		bool SupportedAt(float x, float y, RE::TESLandTexture* texture, float height, float drop, float distance) const;
+		bool SupportedAt(float x, float y, RE::TESLandTexture* texture, float height, float distance, const Footing& footing) const;
 		// Return inward nudge direction on failure, or nullopt when fully supported
 		std::optional<RE::NiPoint2> SupportFailVector(const Sample& sample, const Footing& footing, RE::TESLandTexture* texture) const;
 
@@ -107,7 +118,6 @@ namespace GrassControl::CliffSurfaces
 		std::vector<std::uint32_t> offsets;
 		std::vector<std::uint32_t> indices;
 		std::vector<std::uint32_t> wideTriangles;
-		LandNeighborhood land;
 		RE::NiPoint2 origin{};
 		float tileSize = 16.0f;
 		std::uint32_t columns = 0;
@@ -125,6 +135,9 @@ namespace GrassControl::CliffSurfaces
 	inline constexpr std::uint32_t MaxNodesPerCliff = 4096;
 
 	inline std::mutex mutex;
+	// Keep heights for the previous grid while loading the next
+	inline constexpr std::size_t MaxTerrainHeights = 2 * (2 * DistantGrass::MaxGrassGridRadius + 3) * (2 * DistantGrass::MaxGrassGridRadius + 3);
+	inline Util::TerrainCache<LandHeightmap, MaxTerrainHeights, Util::EvictionOrder::Lru> terrainHeights;
 	inline std::unordered_map<RE::FormID, std::shared_ptr<const Grid>> cells;
 	inline std::unordered_map<RE::FormID, std::shared_future<std::shared_ptr<const Grid>>> pendingCells;
 	inline std::mutex unmatchedMutex;
@@ -181,6 +194,10 @@ namespace GrassControl::CliffSurfaces
 	bool IsNoGrassVariant(RE::TESLandTexture* texture);
 
 	const TextureIndex& GetTextureIndex();
+
+	// Caller keeps the terrain loaded
+	void CaptureTerrain(RE::TESObjectCELL* cell);
+	Grid::LandNeighborhood GetLandNeighborhood(RE::TESObjectCELL* cell);
 
 	std::shared_ptr<const Grid> Get(RE::TESObjectCELL* cell);
 

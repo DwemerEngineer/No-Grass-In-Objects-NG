@@ -98,13 +98,13 @@ namespace GrassControl
 
 	void GrassPatchCreation::CollectCliffSurfaces(bool fromCache)
 	{
-		// Cache-only cells get cliff grass from their files unless this run writes them
+		// Cliff grass is baked into the cache
 		const bool writesCache = WritesCache();
 		if (!enabled || !cell || !Config::GrassCliffs || *abort || cell->IsInteriorCell() ||
 		    fromCache || (Config::OnlyLoadFromCache && !writesCache))
 			return;
 
-		// Abort rather than write a cache file without its cliff grass
+		// Retry cache generation when cliff data is unavailable
 		if (!settings) {
 			if (writesCache)
 				*abort = true;
@@ -139,6 +139,7 @@ namespace GrassControl
 		Flush();
 		const auto* coordinates = cell->GetCoordinates();
 		const auto committedBefore = committedBlades;
+		const auto land = CliffSurfaces::GetLandNeighborhood(cell);
 		bool complete = true;
 
 		for (const auto& area : surfaces.Areas()) {
@@ -151,7 +152,7 @@ namespace GrassControl
 					break;
 
 				const auto seed = CellSeed(coordinates->cellX, coordinates->cellY) ^ grass->GetFormID() ^ std::rotl(texture->GetFormID(), 13);
-				complete &= AddCliffGrassType(manager, *grass, seed, surfaces, area);
+				complete &= AddCliffGrassType(manager, *grass, seed, surfaces, area, land);
 			}
 		}
 
@@ -160,7 +161,7 @@ namespace GrassControl
 		return complete;
 	}
 
-	bool GrassPatchCreation::AddCliffGrassType(RE::BGSGrassManager* manager, RE::TESGrass& grass, std::uint32_t seed, const CliffSurfaces::Grid& surfaces, const CliffSurfaces::Grid::Area& area)
+	bool GrassPatchCreation::AddCliffGrassType(RE::BGSGrassManager* manager, RE::TESGrass& grass, std::uint32_t seed, const CliffSurfaces::Grid& surfaces, const CliffSurfaces::Grid::Area& area, const CliffSurfaces::Grid::LandNeighborhood& land)
 	{
 		auto param = MakeGrassParam(grass);
 		const auto* minimumSize = globals::settings::minGrassSize;
@@ -185,9 +186,9 @@ namespace GrassControl
 		const auto* coordinates = cell->GetCoordinates();
 		const auto [minSlope, maxSlope] = SlopeLimits(grass.GetMinSlopeDegrees(), grass.GetMaxSlopeDegrees());
 		const auto footprint = GrassReach(grass);
-		const CliffBatch batch{ &surfaces, &area, prepared.shape, param, prepared.origin, coordinates->cellX, coordinates->cellY, seed, perSide, step, chance, footprint.reach, footprint.maxDrop, minSlope, maxSlope };
+		const CliffBatch batch{ &surfaces, &area, land, prepared.shape, param, prepared.origin, coordinates->cellX, coordinates->cellY, seed, perSide, step, chance, footprint.reach, footprint.maxDrop, minSlope, maxSlope };
 
-		// Stop workers before destroying the batch referenced by queued patches
+		// Join workers before releasing the batch
 		const stl::scope_exit cancel([&] {
 			if (patchCount)
 				CancelWork();
@@ -198,7 +199,7 @@ namespace GrassControl
 			first = end;
 		}
 
-		// Commit before the shape finishes adding instances
+		// Commit instances before shape finalization
 		Flush();
 		return true;
 	}
@@ -260,7 +261,7 @@ namespace GrassControl
 			const float drop = std::min(rule.edgeDrop, batch.maxDrop);
 			const auto makeFooting = [&](float currentVariation) {
 				const float horizontalScale = batch.grass.hasUniformScaling ? std::max(0.0f, 1.0f + currentVariation) * static_cast<float>(scale) : 1.0f;
-				return CliffSurfaces::Grid::Footing{ batch.baseReach * horizontalScale * rule.edgeReach, drop, rule.slopeCheck ? patch.minSlope : -inf, rule.slopeCheck ? patch.maxSlope : inf, batch.grass.fitsToSlope };
+				return CliffSurfaces::Grid::Footing{ batch.land, batch.baseReach * horizontalScale * rule.edgeReach, drop, rule.slopeCheck ? patch.minSlope : -inf, rule.slopeCheck ? patch.maxSlope : inf, batch.grass.fitsToSlope };
 			};
 
 			auto settled = batch.surfaces->Settle(*sample, center, batch.step, area.texture, makeFooting(variation));

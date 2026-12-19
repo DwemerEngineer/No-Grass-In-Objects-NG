@@ -68,6 +68,8 @@ namespace GrassControl
 
 	GrassTerrainCache::Snapshot GrassPatchCreation::CaptureTerrain(RE::TESObjectCELL* cell)
 	{
+		CliffSurfaces::CaptureTerrain(cell);
+
 		if (!enabled || !Config::SmoothGrassPlacement || !cell)
 			return {};
 

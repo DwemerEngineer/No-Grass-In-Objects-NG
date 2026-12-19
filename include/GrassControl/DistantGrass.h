@@ -261,6 +261,7 @@ namespace GrassControl::DistantGrass
 
 	void ResetGridUpdates();
 
+	inline constexpr int MaxGrassGridRadius = 32;
 	int GetGrassGridRadius();
 
 	bool ClearCellAddGrassTask(RE::TESObjectCELL* cell, const bool* taskAbort = nullptr);
