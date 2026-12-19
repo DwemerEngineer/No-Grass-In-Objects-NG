@@ -181,6 +181,13 @@ namespace GrassControl
 		}
 	}
 
+	static bool HasGrass(RE::TESObjectCELL* cell)
+	{
+		RE::BSSpinLockGuard grassLock(cell->grassCreateLock);
+		const auto* data = cell->extraList.GetByType<RE::ExtraCellGrassData>();
+		return data && !data->grassHandles.empty();
+	}
+
 	void GrassPatchCreation::AddCell(RE::BGSGrassManager* manager, RE::TESObjectCELL* cell, bool* abort, AddCellGrassFunc add)
 	{
 		const Profiler::Scope profile;
@@ -199,9 +206,15 @@ namespace GrassControl
 			workers.ReleaseBlock(block);
 		});
 
+		const bool addsCliffs = AddsCachedCliffs(manager, fromCache);
+		const bool cacheLoaded = addsCliffs && HasGrass(cell);
+		const bool cliffsLater = addsCliffs && !cacheLoaded && !CanPrepareCell(manager, *cell, fromCache);
+
 		GrassPatchCreation patchCreation(cell, abort);
-		patchCreation.CollectCliffSurfaces(fromCache);
-		patchCreation.CollectShapeSnapshots(fromCache);
+		if (!cliffsLater) {
+			patchCreation.CollectCliffSurfaces(fromCache);
+			patchCreation.CollectShapeSnapshots(fromCache);
+		}
 		if (*abort) {
 			DistantGrass::ClearCellAddGrassTask(cell, abort);
 			return;
@@ -209,13 +222,19 @@ namespace GrassControl
 
 		RE::BSSpinLockGuard grassLock(cell->grassCreateLock);
 
-		if (!patchCreation.PrepareCell(manager, fromCache)) {
+		if (!cliffsLater && !patchCreation.PrepareCell(manager, fromCache)) {
 			PhysicsRaycast::GetSingleton().DeferCell(cell);
 			DistantGrass::ClearCellAddGrassTask(cell);
 			return;
 		}
 
-		patchCreation.PlaceGrass(manager, fromCache, [&] { add(manager, cell, abort); });
+		patchCreation.PlaceGrass(manager, fromCache, [&] {
+			if (!cacheLoaded)
+				add(manager, cell, abort);
+		});
+
+		if (cliffsLater && !*abort)
+			PhysicsRaycast::GetSingleton().DeferCell(cell);
 	}
 
 	GrassPatchCreation::GrassPatchCreation(RE::TESObjectCELL* a_cell, bool* a_abort) :
@@ -304,7 +323,12 @@ namespace GrassControl
 
 	bool GrassPatchCreation::NeedsCollision(const RE::BGSGrassManager* manager, bool fromCache)
 	{
-		return enabled && !fromCache && !Config::OnlyLoadFromCache && !manager->generateGrassDataFiles && (Config::RayCast || Config::GrassCliffs);
+		return enabled && !Config::OnlyLoadFromCache && !manager->generateGrassDataFiles && (Config::GrassCliffs || (!fromCache && Config::RayCast));
+	}
+
+	bool GrassPatchCreation::AddsCachedCliffs(const RE::BGSGrassManager* manager, bool fromCache)
+	{
+		return fromCache && Config::GrassCliffs && !WritesCache() && NeedsCollision(manager, fromCache);
 	}
 
 	bool GrassPatchCreation::CanPrepareCell(const RE::BGSGrassManager* manager, RE::TESObjectCELL& cell, bool fromCache)
@@ -318,6 +342,9 @@ namespace GrassControl
 
 	bool GrassPatchCreation::PrepareCell(const RE::BGSGrassManager* manager, bool fromCache)
 	{
+		if (fromCache && cliffSurfaces && cliffSurfaces->Complete() && cliffSurfaces->Areas().empty())
+			return true;
+
 		if (!CanPrepareCell(manager, *cell, fromCache))
 			return false;
 
@@ -352,20 +379,9 @@ namespace GrassControl
 			}
 		}
 
-		if (handles && current && current->cliffSurfaces && extraList == &current->cell->extraList) {
-			// AddCellGrass reaches this call only when it generates new grass
-			const auto unavailable = PhysicsRaycast::UnavailableQueries();
-			bool complete = false;
-
-			try {
-				complete = current->AddCliffGrass(current->placementManager, *current->cliffSurfaces);
-			} catch (const std::bad_alloc&) {
-				PhysicsRaycast::GetSingleton().ReportAllocationFailure();
-			}
-
-			if (WritesCache() && (!complete || PhysicsRaycast::UnavailableQueries() != unavailable))
-				*current->abort = true;
-		}
+		// Place cliff grass before the engine writes the cache
+		if (handles && current && current->cliffSurfaces && extraList == &current->cell->extraList)
+			current->AddCliffGrass(current->placementManager, false);
 
 		return handles;
 	}

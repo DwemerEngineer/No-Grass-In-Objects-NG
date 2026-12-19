@@ -434,7 +434,7 @@ namespace GrassControl::CliffSurfaces
 
 		for (std::uint32_t surfaceIndex = 0; surfaceIndex < source.size(); ++surfaceIndex) {
 			const auto& surface = source[surfaceIndex];
-			surfaces.push_back({ surface.texture, surface.base, surface.reference, surface.overlap, surface.opaque, surface.solid });
+			surfaces.push_back({ surface.texture, surface.base, surface.reference, surface.overlap, surface.opaque, surface.solid, surface.emitPatches });
 
 			const std::vector<RE::NiPoint3>* vertices = &surface.mesh->vertices;
 			if (surface.transform) {
@@ -626,6 +626,55 @@ namespace GrassControl::CliffSurfaces
 			return std::nullopt;
 
 		return land->Sample(x - (cellX + dx) * CellSize, y - (cellY + dy) * CellSize);
+	}
+
+	std::unordered_set<RE::FormID> Grid::BareCliffs(std::span<const RE::NiPoint3> positions, const LandNeighborhood& land) const
+	{
+		std::unordered_set<RE::FormID> bare;
+		for (const auto& surface : surfaces)
+			if (surface.emitPatches && surface.texture)
+				bare.insert(surface.reference);
+
+		for (const auto& position : positions) {
+			if (bare.empty())
+				break;
+
+			const auto nearby = TrianglesAt(position.x, position.y);
+			if (nearby[0].empty() && nearby[1].empty())
+				continue;
+
+			const float terrain = land.Sample(position.x, position.y).value_or(-std::numeric_limits<float>::infinity());
+			const float heightTolerance = std::max(2.0f, std::abs(position.z) / 2048.0f);
+			if (!(position.z > terrain + heightTolerance))
+				continue;
+
+			float closest = position.z - terrain;
+			RE::FormID reference = 0;
+
+			for (const auto index : nearby | std::views::join) {
+				const auto& triangle = triangles[index];
+				const auto& surface = surfaces[triangle.surface];
+				if (!surface.texture || triangle.normal.z <= 0.0f)
+					continue;
+
+				const auto height = triangle.HeightAt(position.x, position.y);
+				if (!height)
+					continue;
+
+				const float distance = std::abs(position.z - *height);
+				const float tolerance = 16.0f * (std::abs(triangle.normal.x) + std::abs(triangle.normal.y)) + heightTolerance * triangle.normal.z;
+
+				if (distance <= closest && distance * triangle.normal.z <= tolerance) {
+					reference = surface.reference;
+					closest = distance;
+				}
+			}
+
+			if (reference)
+				bare.erase(reference);
+		}
+
+		return bare;
 	}
 
 	bool Grid::SupportedAt(float x, float y, RE::TESLandTexture* texture, float height, float distance, const Footing& footing) const

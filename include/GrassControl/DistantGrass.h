@@ -110,6 +110,13 @@ namespace GrassControl::DistantGrass
 		Loading
 	};
 
+	enum class CliffTerrain : std::uint8_t
+	{
+		None,
+		Requested,  // Cached grass is loaded, but its cliffs still need terrain
+		Tried
+	};
+
 	class CellInfo final
 	{
 	public:
@@ -124,10 +131,13 @@ namespace GrassControl::DistantGrass
 		GrassState wanted = GrassState::None;
 		bool queued = false;
 		std::uint64_t taskGeneration = 0;
+		// Cliff grass on the cached grass is incomplete, so the next build replaces both
+		bool reloadCache = false;
 
 		std::atomic<TerrainLoad> terrainLoad{ TerrainLoad::None };
 		// Remains set until the terrain worker returns
 		std::atomic<bool> loadingTerrain{ false };
+		std::atomic<CliffTerrain> cliffTerrain{ CliffTerrain::None };
 
 		bool AdvanceTerrain(TerrainLoad from, TerrainLoad to);
 
@@ -142,6 +152,8 @@ namespace GrassControl::DistantGrass
 		{
 			ClearTask();
 			have = GrassState::None;
+			reloadCache = false;
+			cliffTerrain = CliffTerrain::None;
 			if (AdvanceTerrain(TerrainLoad::Queued, TerrainLoad::None) || AdvanceTerrain(TerrainLoad::Claimed, TerrainLoad::None))
 				loadingTerrain = false;
 		}
@@ -164,6 +176,9 @@ namespace GrassControl::DistantGrass
 		void RetryDistantCell(int x, int y);
 
 		void UpdateDistantCells(const RE::TES* tes);
+
+		// Releases the held cellMapMutex lock on success
+		bool QueueTerrainLoad(std::unique_lock<std::recursive_mutex>& lock, const std::shared_ptr<CellInfo>& info, RE::TESWorldSpace* world);
 
 		std::unordered_map<RE::TESObjectCELL*, std::shared_ptr<CellInfo>> map{ 1024 };
 

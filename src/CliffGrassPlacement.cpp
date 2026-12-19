@@ -36,6 +36,7 @@ namespace GrassControl
 			const std::string path = Util::StringHelpers::NormalizePath(model);
 			RE::NiPointer<RE::NiNode> root;
 			RE::BSModelDB::DBTraits::ArgsType args{};
+			
 			if (RE::BSModelDB::Demand(path.c_str(), root, args) == RE::BSResource::ErrorCode::kNone && root) {
 				SceneGeometry::VisitScene(root.get(), 64, true, [&](RE::NiAVObject& object, const RE::NiTransform& toModel) {
 					if (auto* tri = object.AsTriShape()) {
@@ -60,10 +61,12 @@ namespace GrassControl
 
 			const float meshHeight = std::max(1.0f, maxZ - minZ);
 			const float maxRadius = std::sqrt(maxRadiusSq);
+			
 			// Wide short groundcovers use their full canopy; tall blades use their lower stem band
 			const bool wideShort = maxRadius > meshHeight * 1.5f;
 			const float baseLimit = wideShort ? maxZ : minZ + std::max(16.0f, 0.25f * meshHeight);
 			float baseRadiusSq = 0.0f;
+			
 			for (const auto& vertex : vertices) {
 				if (vertex.z <= baseLimit)
 					baseRadiusSq = std::max(baseRadiusSq, vertex.x * vertex.x + vertex.y * vertex.y);
@@ -78,6 +81,7 @@ namespace GrassControl
 			const float y = std::max(std::abs(static_cast<float>(bounds.boundMin.y)), std::abs(static_cast<float>(bounds.boundMax.y)));
 			const float maxRadius = std::max(x, y);
 			const float meshHeight = std::abs(static_cast<float>(bounds.boundMax.z - bounds.boundMin.z));
+			
 			result.reach = maxRadius > 0.0f ? std::max(16.0f, maxRadius) : MissingRadius;
 			if (meshHeight > 0.0f && maxRadius > meshHeight * 1.5f)
 				result.maxDrop = std::max(4.0f, meshHeight * 0.6f);
@@ -98,10 +102,9 @@ namespace GrassControl
 
 	void GrassPatchCreation::CollectCliffSurfaces(bool fromCache)
 	{
-		// Cliff grass is baked into the cache
 		const bool writesCache = WritesCache();
 		if (!enabled || !cell || !Config::GrassCliffs || *abort || cell->IsInteriorCell() ||
-		    fromCache || (Config::OnlyLoadFromCache && !writesCache))
+		    (fromCache && writesCache) || (Config::OnlyLoadFromCache && (fromCache || !writesCache)))
 			return;
 
 		// Retry cache generation when cliff data is unavailable
@@ -125,24 +128,98 @@ namespace GrassControl
 
 	void GrassPatchCreation::CollectShapeSnapshots(bool fromCache) const
 	{
-		if (fromCache || (Config::OnlyLoadFromCache && !WritesCache()))
-			return;
-
-		if (!enabled || !cell || !settings || !settings->Valid || *abort || !(Config::RayCast || Config::GrassCliffs))
+		if (!enabled || !cell || !settings || !settings->Valid || *abort || !(Config::RayCast || Config::GrassCliffs) ||
+		    (fromCache && !HasCliffs()) || (Config::OnlyLoadFromCache && !WritesCache()))
 			return;
 
 		PhysicsRaycast::GetSingleton().CaptureShapeSnapshots(cell, *settings);
 	}
 
-	bool GrassPatchCreation::AddCliffGrass(RE::BGSGrassManager* manager, const CliffSurfaces::Grid& surfaces)
+	std::optional<std::vector<RE::NiPoint3>> GrassPatchCreation::LoadedGrassPositions() const
 	{
-		if (surfaces.Areas().empty() || *abort)
+		using Shape = RE::BSMultiStreamInstanceTriShape;
+		std::vector<RE::NiPoint3> positions;
+		const auto* data = cell->extraList.GetByType<RE::ExtraCellGrassData>();
+		
+		if (!data || data->grassHandles.empty())
+			return positions;
+
+		const auto append = [&](const Shape* shape, const Shape::InstanceGroup* group) {
+			if (!shape || !group)
+				return false;
+
+			const auto words = static_cast<std::size_t>(group->instanceCount) * InstanceHalfwords;
+			if (!words)
+				return true;
+
+			const auto* buffer = group->vertexBuffer;
+			if (!buffer || !buffer->m_data || static_cast<std::uint32_t>(buffer->byteWidth) != words * HalfwordBytes)
+				return false;
+
+			using DirectX::PackedVector::XMConvertHalfToFloat;
+			const auto* instance = static_cast<const std::uint16_t*>(buffer->m_data);
+			const auto* end = instance + words;
+			const auto& origin = shape->local.translate;
+			
+			for (; instance != end; instance += InstanceHalfwords)
+				positions.emplace_back(origin.x + XMConvertHalfToFloat(instance[0]), origin.y + XMConvertHalfToFloat(instance[1]), XMConvertHalfToFloat(instance[2]));
+
 			return true;
+		};
+
+		static REL::Relocation<RE::BSNonReentrantSpinLock*> groupLock{ REL::VariantID(524610, 411250, 0x317C990) };
+		static REL::Relocation<RE::BSTArray<Shape::GroupAttachTask>*> queuedGroups{ REL::VariantID(524607, 411247, 0x317C978) };
+
+		std::unordered_set<const RE::BSTArray<std::uint32_t>*> groupLists(data->grassHandles.size());
+
+		// Cache groups can still be waiting for attachment on the main thread
+		groupLock->Lock();
+		const stl::scope_exit unlock([] { groupLock->Unlock(); });
+
+		for (const auto* handle : data->grassHandles) {
+			if (!handle || !handle->triShape)
+				continue;
+
+			groupLists.insert(&handle->instanceGroupIndicies);
+			const auto& groups = handle->triShape->GetMultiStreamTrishapeRuntimeData().instanceGroups;
+			for (const auto index : handle->instanceGroupIndicies)
+				if (index >= groups.size() || !append(handle->triShape.get(), groups[index]))
+					return std::nullopt;
+		}
+
+		for (const auto& task : *queuedGroups)
+			if (groupLists.contains(task.groupIndicies) && !append(task.trishape, task.instanceGroup))
+				return std::nullopt;
+
+		return positions;
+	}
+
+	void GrassPatchCreation::AddCliffGrass(RE::BGSGrassManager* manager, bool fromCache) try
+	{
+		if (!HasCliffs() || *abort || !manager || !manager->enableGrass || (fromCache && (Config::OnlyLoadFromCache || WritesCache())))
+			return;
+
+		const auto grid = std::exchange(cliffSurfaces, nullptr);
+		const auto& surfaces = *grid;
+		const auto unavailable = PhysicsRaycast::UnavailableQueries();
 
 		Flush();
+		const auto land = CliffSurfaces::GetLandNeighborhood(cell);
+		std::optional<std::unordered_set<RE::FormID>> bareCliffs;
+		
+		if (fromCache) {
+			const auto positions = LoadedGrassPositions();
+			if (!positions)
+				return;
+
+			bareCliffs = surfaces.BareCliffs(*positions, land);
+			if (bareCliffs->empty())
+				return;
+		}
+
+		const auto* bare = bareCliffs ? &*bareCliffs : nullptr;
 		const auto* coordinates = cell->GetCoordinates();
 		const auto committedBefore = committedBlades;
-		const auto land = CliffSurfaces::GetLandNeighborhood(cell);
 		bool complete = true;
 
 		for (const auto& area : surfaces.Areas()) {
@@ -155,16 +232,23 @@ namespace GrassControl
 					break;
 
 				const auto seed = CellSeed(coordinates->cellX, coordinates->cellY) ^ grass->GetFormID() ^ std::rotl(texture->GetFormID(), 13);
-				complete &= AddCliffGrassType(manager, *grass, seed, surfaces, area, land);
+				complete &= AddCliffGrassType(manager, *grass, seed, surfaces, area, land, bare);
 			}
 		}
 
 		if (const auto blades = committedBlades - committedBefore)
 			logger::debug("Cliff grass in cell ({}, {}): {} landscape textures, {} blades", coordinates->cellX, coordinates->cellY, surfaces.Areas().size(), blades);
-		return complete;
+
+		if (WritesCache() && (!complete || PhysicsRaycast::UnavailableQueries() != unavailable))
+			*abort = true;
+		
+	} catch (const std::bad_alloc&) {
+		PhysicsRaycast::GetSingleton().ReportAllocationFailure();
+		if (WritesCache())
+			*abort = true;
 	}
 
-	bool GrassPatchCreation::AddCliffGrassType(RE::BGSGrassManager* manager, RE::TESGrass& grass, std::uint32_t seed, const CliffSurfaces::Grid& surfaces, const CliffSurfaces::Grid::Area& area, const CliffSurfaces::Grid::LandNeighborhood& land)
+	bool GrassPatchCreation::AddCliffGrassType(RE::BGSGrassManager* manager, RE::TESGrass& grass, std::uint32_t seed, const CliffSurfaces::Grid& surfaces, const CliffSurfaces::Grid::Area& area, const CliffSurfaces::Grid::LandNeighborhood& land, const std::unordered_set<RE::FormID>* bareCliffs)
 	{
 		auto param = MakeGrassParam(grass);
 		const auto* minimumSize = globals::settings::minGrassSize;
@@ -178,9 +262,11 @@ namespace GrassControl
 		const auto perPatch = static_cast<std::size_t>(perSide) * perSide;
 		if (area.patches.size() > std::numeric_limits<std::size_t>::max() / perPatch)
 			return false;
+		
 		const auto total = area.patches.size() * perPatch;
 		const float step = CliffSurfaces::Grid::PatchSize / static_cast<float>(perSide);
 		const auto prepared = PrepareShape(manager, param, step, UseCentredShapes(manager));
+		
 		if (!prepared.shape)
 			return true;
 
@@ -189,13 +275,14 @@ namespace GrassControl
 		const auto* coordinates = cell->GetCoordinates();
 		const auto [minSlope, maxSlope] = SlopeLimits(grass.GetMinSlopeDegrees(), grass.GetMaxSlopeDegrees());
 		const auto footprint = GrassReach(grass);
-		const CliffBatch batch{ &surfaces, &area, land, prepared.shape, param, prepared.origin, coordinates->cellX, coordinates->cellY, seed, perSide, step, chance, footprint.reach, footprint.maxDrop, minSlope, maxSlope };
+		const CliffBatch batch{ &surfaces, &area, land, bareCliffs, prepared.shape, param, prepared.origin, coordinates->cellX, coordinates->cellY, seed, perSide, step, chance, footprint.reach, footprint.maxDrop, minSlope, maxSlope };
 
 		// Join workers before releasing the batch
 		const stl::scope_exit cancel([&] {
 			if (patchCount)
 				CancelWork();
 		});
+		
 		for (std::size_t first = 0; first < total && !*abort;) {
 			const auto end = first + std::min<std::size_t>(SmoothPatchCandidates, total - first);
 			QueueCliff(batch, first, end);
@@ -231,15 +318,19 @@ namespace GrassControl
 	{
 		static const CliffObject defaults;
 		constexpr float inf = std::numeric_limits<float>::infinity();
+		
 		const auto& batch = *patch.cliff;
 		const auto& area = *batch.area;
 		const auto perPatch = batch.perSide * batch.perSide;
+		const auto* bare = batch.bareCliffs;
+		
 		patch.created = 0;
 
 		for (auto index = patch.firstCandidate; index < patch.endCandidate && !*abort; ++index) {
 			const auto& origin = area.patches[index / perPatch];
 			const auto local = index % perPatch;
 			const auto key = (static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(origin.x)) << 32) | std::bit_cast<std::uint32_t>(origin.y);
+			
 			StableRandom random(SplitMix64(key ^ batch.seed) ^ SplitMix64(local));
 			if (static_cast<float>(random.Next() & 0x7FFFu) >= batch.chance * 32768.0f)
 				continue;
@@ -247,12 +338,13 @@ namespace GrassControl
 			const RE::NiPoint2 center{ origin.x + (static_cast<float>(local / batch.perSide) + 0.5f) * batch.step, origin.y + (static_cast<float>(local % batch.perSide) + 0.5f) * batch.step };
 			const float jx = random.SignedFloat() * 0.5f * batch.step;
 			const float jy = random.SignedFloat() * 0.5f * batch.step;
+			
 			auto sample = batch.surfaces->SampleAt(center.x + jx, center.y + jy, area.texture);
 			if (!sample)
 				sample = batch.surfaces->SampleAt(center.x - jx, center.y - jy, area.texture);
 			if (!sample)
 				sample = batch.surfaces->SampleAt(center.x, center.y, area.texture);
-			if (!sample)
+			if (!sample || (bare && !bare->contains(sample->reference)))
 				continue;
 
 			const float shadeRoll = random.SignedFloat();
@@ -273,7 +365,7 @@ namespace GrassControl
 				variation = minVariation;
 				settled = batch.surfaces->Settle(*sample, center, batch.step, area.texture, makeFooting(variation));
 			}
-			if (!settled)
+			if (!settled || (bare && !bare->contains(settled->reference)))
 				continue;
 
 			const auto& position = settled->position;

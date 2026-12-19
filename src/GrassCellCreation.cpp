@@ -167,6 +167,27 @@ namespace GrassControl::DistantGrass
 		GrassTasks::FromCancel(abort)->DecRefCount();
 	}
 
+	// Cliff shading and coverage need the cell's own terrain
+	static bool WaitForCliffTerrain(const std::shared_ptr<CellInfo>& info, RE::TESObjectCELL* cell, GrassState wanted, std::uint64_t generation)
+	{
+		const auto* land = cell->GetRuntimeData().cellLand;
+		if ((land && land->loadedData) || cell->IsAttached() || info->cliffTerrain == CliffTerrain::Tried)
+			return false;
+
+		std::unique_lock lock(gridState.cellMapMutex);
+		if (info->cell != cell || info->taskGeneration != generation)
+			return true;
+
+		info->ClearTask();
+		// The engine loads terrain for cells in the active grid
+		if (wanted == GrassState::Lod && gridState.cellGrid) {
+			info->cliffTerrain = CliffTerrain::Requested;
+			gridState.cellGrid->QueueTerrainLoad(lock, info, cell->GetRuntimeData().worldSpace);
+		}
+
+		return true;
+	}
+
 	static void UpdateCellGrass(RE::BGSGrassManager* manager, RE::TESObjectCELL* cell, bool* abort)
 	{
 		const auto holder = TryHoldTrackedCell(cell);
@@ -194,6 +215,7 @@ namespace GrassControl::DistantGrass
 		const auto wanted = info->wanted;
 		const auto build = BuildState(wanted, *cell);
 		const auto generation = info->taskGeneration;
+		const bool reloadCache = info->reloadCache;
 		if (wanted == GrassState::None || have == build || have == GrassState::Active || *abort || !IsValidLoadedCell(cell, wanted == GrassState::Active)) {
 			abandonTask(info.get());
 			return;
@@ -202,10 +224,21 @@ namespace GrassControl::DistantGrass
 		// Collect without cellMapMutex and before taking grassCreateLock
 		lock.unlock();
 		const bool fromCache = GrassPatchCreation::UsesCache(*cell);
-		const bool requireCollision = build == GrassState::Active && GrassPatchCreation::NeedsCollision(manager, fromCache);
+		const bool addsCliffs = build == GrassState::Active && GrassPatchCreation::AddsCachedCliffs(manager, fromCache);
+		// Show cached grass first, then add cliff grass to it in a second build
+		const bool cliffsLater = addsCliffs && have == GrassState::None;
+		const bool keepGrass = addsCliffs && !cliffsLater && !reloadCache;
+
 		GrassPatchCreation patchCreation(cell, abort);
-		patchCreation.CollectCliffSurfaces(fromCache);
-		patchCreation.CollectShapeSnapshots(fromCache);
+		if (!cliffsLater) {
+			patchCreation.CollectCliffSurfaces(fromCache);
+			if (addsCliffs && patchCreation.HasCliffs() && WaitForCliffTerrain(info, cell, wanted, generation)) {
+				ClearCellAddGrassTask(cell, abort);
+				PhysicsRaycast::GetSingleton().DeferCell(cell);
+				return;
+			}
+			patchCreation.CollectShapeSnapshots(fromCache);
+		}
 
 		// The task may have changed while collecting surfaces
 		RE::BSSpinLockGuard grassLock(cell->grassCreateLock);
@@ -216,18 +249,20 @@ namespace GrassControl::DistantGrass
 			return;
 		}
 
-		if (build == GrassState::Active && !patchCreation.PrepareCell(manager, fromCache)) {
+		if (build == GrassState::Active && !cliffsLater && !patchCreation.PrepareCell(manager, fromCache)) {
 			abandonTask(info.get());
 			PhysicsRaycast::GetSingleton().DeferCell(cell);
 			return;
 		}
 		lock.unlock();
 
+		const bool requireCollision = build == GrassState::Active && GrassPatchCreation::NeedsCollision(manager, fromCache) &&
+		                              (!addsCliffs || patchCreation.HasCliffs());
 		const auto unavailableBefore = PhysicsRaycast::UnavailableQueries();
 		patchCreation.PlaceGrass(manager, fromCache, [&] {
 			if (have == GrassState::None)
 				manager->AddCellGrass(cell, abort);
-			else
+			else if (!keepGrass)
 				SwapCellGrass(manager, cell, abort);
 		});
 
@@ -236,13 +271,14 @@ namespace GrassControl::DistantGrass
 		lock.lock();
 		if (info->cell == cell && info->taskGeneration == generation) {
 			info->ClearTask();
-			info->have = *abort     ? have :
-			             unfiltered ? GrassState::Lod :
-			                          build;
+			info->have = *abort                    ? have :
+			             unfiltered || cliffsLater ? GrassState::Lod :
+			                                         build;
+			info->reloadCache = addsCliffs && requireCollision && (*abort || unfiltered);
 		}
 		lock.unlock();
 
-		if (unfiltered && !*abort)
+		if ((unfiltered || cliffsLater) && !*abort)
 			PhysicsRaycast::GetSingleton().DeferCell(cell);
 	}
 

@@ -77,6 +77,7 @@ namespace GrassControl::CliffSurfaces
 		bool Complete() const { return complete; }
 
 		const std::vector<Area>& Areas() const { return areas; }
+		std::unordered_set<RE::FormID> BareCliffs(std::span<const RE::NiPoint3> positions, const LandNeighborhood& land) const;
 		// Topmost upward face at a point, if it carries the texture
 		std::optional<Sample> SampleAt(float x, float y, RE::TESLandTexture* texture) const;
 		// Move poorly supported samples toward the grid square center
@@ -91,6 +92,7 @@ namespace GrassControl::CliffSurfaces
 			float overlap = 0.0f;
 			bool opaque = true;
 			bool solid = true;
+			bool emitPatches = true;
 		};
 
 		struct Triangle

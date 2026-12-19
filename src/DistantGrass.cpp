@@ -236,10 +236,14 @@ namespace GrassControl::DistantGrass
 		if (!cell)
 			cell = RE::CreateCellAt(RE::TESDataHandler::GetSingleton(), x, y, worldSpace);
 
-		if (IsValidLoadedCell(cell, false))
+		// A cached cell counts as loaded without terrain, which its cliffs still need
+		const bool forCliffs = info->cliffTerrain == CliffTerrain::Requested;
+		if (!forCliffs && IsValidLoadedCell(cell, false))
 			CliffSurfaces::CaptureTerrain(cell);
 		else if (cell)
 			LoadTerrain(cell);
+		if (forCliffs)
+			info->cliffTerrain = CliffTerrain::Tried;
 
 		bool queue = false;
 		{
@@ -337,7 +341,9 @@ namespace GrassControl::DistantGrass
 		if (diffX <= uHalf && diffY <= uHalf)
 			return GrassState::Active;
 
-		return canLoadFromFile && gridState.cacheIndex.Contains(world, c.x, c.y) ? GrassState::Active : GrassState::Lod;
+		// Distant cached cells may still need cliff grass once collision is available
+		const bool needsCliffs = Config::GrassCliffs && !Config::OnlyLoadFromCache && !Config::Updating;
+		return canLoadFromFile && !needsCliffs && gridState.cacheIndex.Contains(world, c.x, c.y) ? GrassState::Active : GrassState::Lod;
 	}
 
 	GrassState BuildState(GrassState wanted, RE::TESObjectCELL& cell)
@@ -463,6 +469,27 @@ namespace GrassControl::DistantGrass
 			pendingCells.emplace_back(x, y);
 	}
 
+	bool CellInfoContainer::QueueTerrainLoad(std::unique_lock<std::recursive_mutex>& lock, const std::shared_ptr<CellInfo>& info, RE::TESWorldSpace* world)
+	{
+		if (!info->AdvanceTerrain(TerrainLoad::None, TerrainLoad::Queued))
+			return false;
+
+		info->loadingTerrain = true;
+		inFlight.emplace_back(info, std::chrono::steady_clock::now());
+
+		// Loader callbacks take cellMapMutex while holding the engine's loader lock
+		lock.unlock();
+		{
+			terrainRequest = info.get();
+			const stl::scope_exit clearRequest([] { terrainRequest = nullptr; });
+			RE::ExteriorCellLoader::GetSingleton()->QueueCellLoad(world, static_cast<std::int16_t>(info->x), static_cast<std::int16_t>(info->y), false);
+		}
+		if (info->AdvanceTerrain(TerrainLoad::Queued, TerrainLoad::None))
+			info->loadingTerrain = false;
+
+		return true;
+	}
+
 	void CellInfoContainer::UpdateDistantCells(const RE::TES* tes)
 	{
 		if (!tes)
@@ -514,22 +541,8 @@ namespace GrassControl::DistantGrass
 				inFlight.emplace_back(info, started);
 				lock.unlock();
 				QueueGrassCreation(cell);
-			} else {
-				if (!info->AdvanceTerrain(TerrainLoad::None, TerrainLoad::Queued))
-					continue;
-
-				info->loadingTerrain = true;
-				inFlight.emplace_back(info, started);
-
-				// Loader callbacks take cellMapMutex while holding the engine's loader lock
-				lock.unlock();
-				{
-					terrainRequest = info.get();
-					const stl::scope_exit clearRequest([] { terrainRequest = nullptr; });
-					RE::ExteriorCellLoader::GetSingleton()->QueueCellLoad(world, static_cast<std::int16_t>(x), static_cast<std::int16_t>(y), false);
-				}
-				if (info->AdvanceTerrain(TerrainLoad::Queued, TerrainLoad::None))
-					info->loadingTerrain = false;
+			} else if (!QueueTerrainLoad(lock, info, world)) {
+				continue;
 			}
 
 			if (std::chrono::steady_clock::now() - started >= DistantStreamBudget || !lock.try_lock())
@@ -833,7 +846,7 @@ namespace GrassControl::DistantGrass
 			if (!info)
 				return true;
 
-			if (info->queued)
+			if (info->queued || info->loadingTerrain)
 				return false;
 
 			auto* tes = RE::TES::GetSingleton();
@@ -847,8 +860,10 @@ namespace GrassControl::DistantGrass
 			if (wanted == GrassState::None || info->have == build || info->have == GrassState::Active)
 				return true;
 
+			// Cached grass loads at once, and only its cliff grass waits for collision
 			const bool fromCache = canLoadGrass && gridState.cacheIndex.Contains(*cell);
-			if (build == GrassState::Active && !GrassPatchCreation::CanPrepareCell(manager, *cell, fromCache))
+			const bool loadsCache = fromCache && info->have == GrassState::None;
+			if (build == GrassState::Active && !loadsCache && !GrassPatchCreation::CanPrepareCell(manager, *cell, fromCache))
 				return false;
 
 			if (!PrepareGrassTask(info, cell, wanted))

@@ -39,11 +39,14 @@ namespace GrassControl
 		static bool UsesCache(RE::TESObjectCELL& cell);
 		// Cache generation or update mode, where new cell grass is written to files
 		static bool WritesCache();
+		// Cached grass loads first, then cliffs without grass are filled in
+		static bool AddsCachedCliffs(const RE::BGSGrassManager* manager, bool fromCache);
 		static bool NeedsCollision(const RE::BGSGrassManager* manager, bool fromCache);
 		static bool CanPrepareCell(const RE::BGSGrassManager* manager, RE::TESObjectCELL& cell, bool fromCache);
 		bool PrepareCell(const RE::BGSGrassManager* manager, bool fromCache);
 		void PrepareSmooth(RE::BGSGrassManager* manager, bool fromCache);
 
+		bool HasCliffs() const { return cliffSurfaces && !cliffSurfaces->Areas().empty(); }
 		void CollectCliffSurfaces(bool fromCache);
 		void CollectShapeSnapshots(bool fromCache) const;  // Before grassCreateLock
 
@@ -53,6 +56,8 @@ namespace GrassControl
 			PrepareSmooth(manager, fromCache);
 			placeNative();
 			ReleaseNativePlacement();
+			if (HasCliffs())
+				AddCliffGrass(manager, true);
 		}
 
 	private:
@@ -116,6 +121,7 @@ namespace GrassControl
 			const CliffSurfaces::Grid* surfaces;
 			const CliffSurfaces::Grid::Area* area;
 			const CliffSurfaces::Grid::LandNeighborhood& land;
+			const std::unordered_set<RE::FormID>* bareCliffs;
 			RE::BSMultiStreamInstanceTriShape* shape;
 			RE::GrassParam grass;
 			RE::NiPoint2 origin;
@@ -219,8 +225,9 @@ namespace GrassControl
 		std::shared_ptr<const GrassDensityField> DensityField(RE::TESObjectLAND* land, RE::FormID grassID);
 		bool GenerateSmoothCell();
 
-		bool AddCliffGrass(RE::BGSGrassManager* manager, const CliffSurfaces::Grid& surfaces);
-		bool AddCliffGrassType(RE::BGSGrassManager* manager, RE::TESGrass& grass, std::uint32_t seed, const CliffSurfaces::Grid& surfaces, const CliffSurfaces::Grid::Area& area, const CliffSurfaces::Grid::LandNeighborhood& land);
+		void AddCliffGrass(RE::BGSGrassManager* manager, bool fromCache);
+		std::optional<std::vector<RE::NiPoint3>> LoadedGrassPositions() const;
+		bool AddCliffGrassType(RE::BGSGrassManager* manager, RE::TESGrass& grass, std::uint32_t seed, const CliffSurfaces::Grid& surfaces, const CliffSurfaces::Grid::Area& area, const CliffSurfaces::Grid::LandNeighborhood& land, const std::unordered_set<RE::FormID>* bareCliffs);
 		void QueueCliff(const CliffBatch& batch, std::size_t first, std::size_t end);
 		void GenerateCliff(Patch& patch) const noexcept;
 		float LandShade(float x, float y, float roll, float colorRange) const;
