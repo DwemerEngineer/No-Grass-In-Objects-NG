@@ -261,6 +261,8 @@ namespace GrassControl::DistantGrass
 		std::unique_ptr<CacheOnlyCells> cacheOnlyCells;
 		// Keep evicted entries until cell destruction drains their holders
 		std::unordered_map<RE::TESObjectCELL*, std::shared_ptr<CellHoldCount>> cellHolds{ 1024 };
+		// Cells outside the grid with grass left to remove
+		std::unordered_set<RE::TESObjectCELL*> pendingRemovals;
 		int grassGridRadius = -1;
 		GrassCacheIndex cacheIndex;
 	};

@@ -359,6 +359,7 @@ namespace GrassControl::DistantGrass
 		std::shared_ptr<CellHoldCount> holds;
 		{
 			std::scoped_lock lock(gridState.cellMapMutex);
+			gridState.pendingRemovals.erase(cell);
 			if (const auto it = gridState.cellHolds.find(cell); it != gridState.cellHolds.end()) {
 				holds = it->second;
 				holds->BeginDestruction();
@@ -410,7 +411,7 @@ namespace GrassControl::DistantGrass
 		auto holds = gridState.cellHolds.find(cell);
 		if (holds == gridState.cellHolds.end())
 			holds = gridState.cellHolds.emplace(cell, std::make_shared<CellHoldCount>()).first;
-		if (holds->second->IsBeingDestroyed()) {
+		if (holds->second->IsBeingDestroyed() || gridState.pendingRemovals.contains(cell)) {
 			gridState.gridUpdatePending = true;
 			return false;
 		}
@@ -610,7 +611,6 @@ namespace GrassControl::DistantGrass
 		};
 
 		if (addType <= 0) {
-			std::vector<std::pair<RE::TESObjectCELL*, CellHolder>> remove;
 			{
 				std::unique_lock lock(gridState.cellMapMutex, std::defer_lock);
 				if (!lockMap(lock))
@@ -627,19 +627,13 @@ namespace GrassControl::DistantGrass
 					info->Reset();
 
 					if (holder)
-						remove.emplace_back(cell, std::move(holder));
+						gridState.pendingRemovals.insert(cell);
 
 					return true;
 				});
 			}
 
-			for (const auto& [cell, holder] : remove) {
-				ClearCellAddGrassTask(cell);
-				RE::BSSpinLockGuard grassLock(cell->grassCreateLock);
-				ReattachRetiredGrass(cell);
-				RE::BGSGrassManager::GetSingleton()->RemoveCellGrass(cell);
-				CliffSurfaces::Forget(cell->GetFormID());
-			}
+			RemovePendingGrass(addType < 0);
 		}
 
 		if (addType >= 0 && world) {
@@ -925,6 +919,7 @@ namespace GrassControl::DistantGrass
 			return;
 
 		if (gridState.cellGrid) {
+			RemovePendingGrass(false);
 			RetireReplacedGrass();
 			RetryPreloadedCells();
 		}

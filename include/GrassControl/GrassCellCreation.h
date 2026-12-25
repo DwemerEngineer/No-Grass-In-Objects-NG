@@ -113,6 +113,7 @@ namespace GrassControl::DistantGrass
 	};
 
 	inline constexpr auto RetiredGrassTimeout = std::chrono::seconds(3);
+	inline constexpr auto GrassRemovalBudget = std::chrono::microseconds(500);
 
 	struct CreationState
 	{
@@ -139,6 +140,9 @@ namespace GrassControl::DistantGrass
 
 	// Caller holds grassCreateLock, call before native removal
 	void ReattachRetiredGrass(RE::TESObjectCELL* cell);
+
+	// Main thread only, force removes everything without a frame budget
+	void RemovePendingGrass(bool force);
 
 	// Main thread only, after the engine updates grass fading
 	void RetireReplacedGrass();

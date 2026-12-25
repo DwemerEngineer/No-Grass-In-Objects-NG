@@ -1,6 +1,7 @@
 #include "GrassControl/GrassCellCreation.h"
 
 #include "GrassControl/AddCellGrassTask.h"
+#include "GrassControl/CliffSurfaces.h"
 #include "GrassControl/Config.h"
 #include "GrassControl/DistantGrass.h"
 #include "GrassControl/Engine.h"
@@ -107,6 +108,63 @@ namespace GrassControl::DistantGrass
 		ReplaceGrassHandles(RE::BGSGrassManager::GetSingleton(), cell, {}, retired.entries);
 	}
 
+	static bool ShouldPauseRemoval(std::chrono::steady_clock::time_point started)
+	{
+		// Removal waits for this lock, which workers hold while creating a grass type
+		const auto* typeLock = reinterpret_cast<const volatile std::uint32_t*>(&RE::BGSGrassManager::GetSingleton()->grassTypeLock);
+		return typeLock[1] != 0 || std::chrono::steady_clock::now() - started >= GrassRemovalBudget;
+	}
+
+	static bool TryLockGrass(RE::TESObjectCELL* cell)
+	{
+		// BSSpinLock has no try-lock, so set its count and owner directly
+		auto* lock = reinterpret_cast<volatile long*>(&cell->grassCreateLock);
+		if (_InterlockedCompareExchange(&lock[1], 1, 0) != 0)
+			return false;
+
+		lock[0] = static_cast<long>(GetCurrentThreadId());
+		return true;
+	}
+
+	void RemovePendingGrass(bool force)
+	{
+		std::vector<RE::TESObjectCELL*> cells;
+		{
+			std::scoped_lock lock(gridState.cellMapMutex);
+			cells.assign(gridState.pendingRemovals.begin(), gridState.pendingRemovals.end());
+		}
+
+		const auto now = std::chrono::steady_clock::now();
+		for (auto* cell : cells) {
+			if (!force && ShouldPauseRemoval(now))
+				return;
+
+			CellHolder holder;
+			{
+				std::scoped_lock lock(gridState.cellMapMutex);
+				// Cell destruction removes the entry first
+				if (!gridState.pendingRemovals.contains(cell))
+					continue;
+
+				holder = CellHolder(gridState.cellHolds.at(cell));
+			}
+
+			ClearCellAddGrassTask(cell);
+			if (force)
+				cell->grassCreateLock.Lock();
+			else if (!TryLockGrass(cell))
+				continue;
+
+			ReattachRetiredGrass(cell);
+			RE::BGSGrassManager::GetSingleton()->RemoveCellGrass(cell);
+			CliffSurfaces::Forget(cell->GetFormID());
+			cell->grassCreateLock.Unlock();
+
+			std::scoped_lock lock(gridState.cellMapMutex);
+			gridState.pendingRemovals.erase(cell);
+		}
+	}
+
 	void RetireReplacedGrass()
 	{
 		auto& state = GetCreationState();
@@ -119,6 +177,9 @@ namespace GrassControl::DistantGrass
 
 		const auto now = std::chrono::steady_clock::now();
 		for (auto* cell : cells) {
+			if (ShouldPauseRemoval(now))
+				return;
+
 			CellHolder holder;
 			{
 				// Grass tasks may still be using the cell lists
@@ -135,7 +196,10 @@ namespace GrassControl::DistantGrass
 					continue;
 			}
 
-			RE::BSSpinLockGuard grassLock(cell->grassCreateLock);
+			if (!TryLockGrass(cell))
+				continue;
+
+			const stl::scope_exit unlockGrass([&] { cell->grassCreateLock.Unlock(); });
 			RetiredGrass retired;
 			{
 				std::scoped_lock retiredLock(state.retiredMutex);
@@ -150,7 +214,16 @@ namespace GrassControl::DistantGrass
 				state.retiredGrass.erase(it);
 			}
 
-			ReplaceGrassHandles(RE::BGSGrassManager::GetSingleton(), cell, retired.entries, TakeGrassHandles(cell));
+			// Remove one grass type at a time and leave the rest for later frames
+			while (!retired.entries.empty() && !ShouldPauseRemoval(now)) {
+				ReplaceGrassHandles(RE::BGSGrassManager::GetSingleton(), cell, { retired.entries.back() }, TakeGrassHandles(cell));
+				retired.entries.pop_back();
+			}
+
+			if (!retired.entries.empty()) {
+				std::scoped_lock retiredLock(state.retiredMutex);
+				state.retiredGrass.insert_or_assign(cell, std::move(retired));
+			}
 		}
 	}
 
