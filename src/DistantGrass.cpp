@@ -451,8 +451,10 @@ namespace GrassControl::DistantGrass
 		pendingCells.clear();
 		nextPendingCell = 0;
 		nextRetry = {};
-		if (!world)
+		if (!world) {
 			inFlight.clear();
+			cliffTerrainRequests.clear();
+		}
 
 		if (world) {
 			ForEachDistantCell(x, y, activeRadius, grassRadius, [&](int cellX, int cellY) {
@@ -468,6 +470,12 @@ namespace GrassControl::DistantGrass
 		// The cell buffer can unload terrain still within grass distance
 		if (pendingWorld && IsDistantCell(pendingX, pendingY, x, y, globals::GridsToLoad() / 2, GetGrassGridRadius()))
 			pendingCells.emplace_back(x, y);
+	}
+
+	void CellInfoContainer::RequestCliffTerrain(const std::shared_ptr<CellInfo>& info)
+	{
+		info->cliffTerrain = CliffTerrain::Requested;
+		cliffTerrainRequests.push_back(info);
 	}
 
 	bool CellInfoContainer::QueueTerrainLoad(std::unique_lock<std::recursive_mutex>& lock, const std::shared_ptr<CellInfo>& info, RE::TESWorldSpace* world)
@@ -511,6 +519,19 @@ namespace GrassControl::DistantGrass
 			}
 			return !info->loadingTerrain && info->terrainLoad == TerrainLoad::None && !info->queued;
 		});
+
+		while (!cliffTerrainRequests.empty()) {
+			const auto info = std::move(cliffTerrainRequests.back());
+			cliffTerrainRequests.pop_back();
+
+			// A grid reset clears the request
+			auto* cell = info->cell;
+			if (info->cliffTerrain != CliffTerrain::Requested || !cell || !pendingWorld || cell->GetRuntimeData().worldSpace != pendingWorld)
+				continue;
+
+			if (QueueTerrainLoad(lock, info, pendingWorld) && !lock.try_lock())
+				return;
+		}
 
 		if (nextPendingCell == pendingCells.size() && started >= nextRetry && pendingWorld) {
 			// Retry failed loads even while the player stays in the same cell

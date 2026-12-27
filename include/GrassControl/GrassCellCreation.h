@@ -36,7 +36,7 @@ namespace GrassControl::DistantGrass
 
 		// Caller holds queueMutex
 		std::optional<Job> TakeReadyJob();
-		bool EnsureWorkersRunning();
+		void EnsureWorkersRunning();
 
 		std::optional<Job> DequeueNextJob();
 		void RunJob(const Job& job);

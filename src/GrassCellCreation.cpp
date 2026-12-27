@@ -247,16 +247,14 @@ namespace GrassControl::DistantGrass
 		if ((land && land->loadedData) || cell->IsAttached() || info->cliffTerrain == CliffTerrain::Tried)
 			return false;
 
-		std::unique_lock lock(gridState.cellMapMutex);
+		std::scoped_lock lock(gridState.cellMapMutex);
 		if (info->cell != cell || info->taskGeneration != generation)
 			return true;
 
 		info->ClearTask();
 		// The engine loads terrain for cells in the active grid
-		if (wanted == GrassState::Lod && gridState.cellGrid) {
-			info->cliffTerrain = CliffTerrain::Requested;
-			gridState.cellGrid->QueueTerrainLoad(lock, info, cell->GetRuntimeData().worldSpace);
-		}
+		if (wanted == GrassState::Lod && gridState.cellGrid)
+			gridState.cellGrid->RequestCliffTerrain(info);
 
 		return true;
 	}
@@ -405,19 +403,15 @@ namespace GrassControl::DistantGrass
 			PhysicsRaycast::GetSingleton().DeferCell(cell);
 	}
 
+	// Workers leave streaming to the main thread's update, which queues all engine tasks
 	static void BuildCellGrass(RE::BGSGrassManager* manager, RE::TESObjectCELL* cell, bool* abort)
 	{
 		if (*abort)
 			return;
 
-		{
-			const Profiler::Scope profile;
-			const stl::scope_exit releaseNative([] { GrassPatchCreation::ReleaseNativePlacement(); });
-			UpdateCellGrass(manager, cell, abort);
-		}
-
-		if (gridState.cellGrid && gridState.streamingAllowed && !gridState.gridUpdatePending)
-			gridState.cellGrid->UpdateDistantCells(RE::TES::GetSingleton());
+		const Profiler::Scope profile;
+		const stl::scope_exit releaseNative([] { GrassPatchCreation::ReleaseNativePlacement(); });
+		UpdateCellGrass(manager, cell, abort);
 	}
 
 	void QueueGrassCreation(RE::TESObjectCELL* cell)
@@ -539,16 +533,13 @@ namespace GrassControl::DistantGrass
 
 	void GrassWorkers::ReleaseBlock(std::int64_t block)
 	{
-		bool runInline;
 		{
 			std::scoped_lock lock(queueMutex, blockMutex);
 			busyBlocks.erase(block);
-			runInline = EnsureWorkersRunning();
+			EnsureWorkersRunning();
 		}
 
 		blockReleased.notify_all();
-		if (runInline)
-			WorkerLoop();
 	}
 
 	bool GrassWorkers::Submit(RE::BGSGrassManager* manager, RE::TESObjectCELL* cell, bool* abort, CellHolder& holder)
@@ -557,7 +548,6 @@ namespace GrassControl::DistantGrass
 		if (!coordinates)
 			return false;
 
-		bool runInline;
 		bool submitted = false;
 		GrassTasks::FromCancel(abort)->IncRefCount();
 
@@ -573,20 +563,17 @@ namespace GrassControl::DistantGrass
 
 			jobs.push_back({ manager, cell, abort, GrassBlockOf(cell), coordinates->cellX, coordinates->cellY });
 			submitted = true;
-			runInline = EnsureWorkersRunning();
+			EnsureWorkersRunning();
 		} catch (const std::bad_alloc&) {
 			return false;
 		}
 
-		// Release the cell before inline work loads other cells
 		holder = {};
-		if (runInline)
-			WorkerLoop();
-
 		return true;
 	}
 
-	bool GrassWorkers::EnsureWorkersRunning()
+	// A failed enqueue leaves the jobs for the next submit or block release
+	void GrassWorkers::EnsureWorkersRunning()
 	{
 		const auto totalWork = jobs.size() + static_cast<std::size_t>(running.load(std::memory_order_relaxed));
 		while (!stopping && scheduledWorkers < ThreadCount && scheduledWorkers < totalWork) {
@@ -598,13 +585,6 @@ namespace GrassControl::DistantGrass
 				break;
 			}
 		}
-
-		if (!stopping && scheduledWorkers == 0 && !jobs.empty()) {
-			++scheduledWorkers;
-			return true;
-		}
-
-		return false;
 	}
 
 	std::optional<GrassWorkers::Job> GrassWorkers::TakeReadyJob()
@@ -707,7 +687,7 @@ namespace GrassControl::DistantGrass
 
 	void GrassWorkers::WorkerLoop()
 	{
-		// Engine threads can run this inline, so restore their priority
+		// TBB shares its threads with the placement arena, so restore their priority
 		const auto self = GetCurrentThread();
 		const int previousPriority = GetThreadPriority(self);
 		if (previousPriority != THREAD_PRIORITY_ERROR_RETURN && previousPriority > THREAD_PRIORITY_BELOW_NORMAL)

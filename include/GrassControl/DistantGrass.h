@@ -175,14 +175,19 @@ namespace GrassControl::DistantGrass
 		// Caller holds gridState.cellMapMutex
 		void RetryDistantCell(int x, int y);
 
+		// Main thread only. The IOManager keeps one of its 10 queue slots for good for each thread that queues a task.
+		// When they run out it crashes, and TBB moves its threads between arenas, so grass workers must never queue engine tasks.
 		void UpdateDistantCells(const RE::TES* tes);
 
-		// Releases the held cellMapMutex lock on success
-		bool QueueTerrainLoad(std::unique_lock<std::recursive_mutex>& lock, const std::shared_ptr<CellInfo>& info, RE::TESWorldSpace* world);
+		// Caller holds gridState.cellMapMutex. UpdateDistantCells queues the load.
+		void RequestCliffTerrain(const std::shared_ptr<CellInfo>& info);
 
 		std::unordered_map<RE::TESObjectCELL*, std::shared_ptr<CellInfo>> map{ 1024 };
 
 	private:
+		// Releases the held cellMapMutex lock on success
+		bool QueueTerrainLoad(std::unique_lock<std::recursive_mutex>& lock, const std::shared_ptr<CellInfo>& info, RE::TESWorldSpace* world);
+
 		inline static thread_local CellInfo* terrainRequest = nullptr;
 
 		inline static constexpr int GridHalf = 64;
@@ -197,6 +202,7 @@ namespace GrassControl::DistantGrass
 		std::vector<std::pair<int, int>> pendingCells;
 		std::size_t nextPendingCell = 0;
 		std::vector<std::pair<std::shared_ptr<CellInfo>, std::chrono::steady_clock::time_point>> inFlight;
+		std::vector<std::shared_ptr<CellInfo>> cliffTerrainRequests;
 		RE::TESWorldSpace* pendingWorld = nullptr;
 		int pendingX = 0;
 		int pendingY = 0;
