@@ -390,6 +390,11 @@ namespace GrassControl
 	{
 		if (current && current->smoothCompleted)
 			return 0;
+
+		// Native selection dereferences the land data without a null check
+		if (!land || !land->loadedData)
+			return 0;
+		
 		return select(land, quadrant, vertex, params, capacity);
 	}
 

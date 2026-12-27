@@ -364,10 +364,13 @@ namespace GrassControl
 			inline static REL::Relocation<decltype(thunk)> func;
 		};
 
-		// The caller only checks whether geometry is non-null
+		// The caller only checks whether geometry is non-null, but grass selection still reads the land data
 		struct AllowMissingLandMesh
 		{
-			static std::uintptr_t thunk() { return 1; }
+			static std::uintptr_t thunk(const RE::TESObjectLAND* land, std::uint32_t)
+			{
+				return land && land->loadedData ? 1 : 0;
+			}
 
 			inline static REL::Relocation<decltype(thunk)> func;
 		};

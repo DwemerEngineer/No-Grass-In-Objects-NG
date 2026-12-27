@@ -29,7 +29,7 @@ namespace GrassControl::DistantGrass
 		return handles;
 	}
 
-	// Native removal frees all attached handles
+	// RemoveCellGrass frees all attached handles
 	static void ReplaceGrassHandles(RE::BGSGrassManager* manager, RE::TESObjectCELL* cell, const std::vector<RE::CellGrassData*>& drop, const std::vector<RE::CellGrassData*>& keep)
 	{
 		const auto attach = [&](const std::vector<RE::CellGrassData*>& handles) {
@@ -142,7 +142,7 @@ namespace GrassControl::DistantGrass
 			CellHolder holder;
 			{
 				std::scoped_lock lock(gridState.cellMapMutex);
-				// Cell destruction removes the entry first
+				// Cell destruction erases the entry first
 				if (!gridState.pendingRemovals.contains(cell))
 					continue;
 
@@ -182,7 +182,7 @@ namespace GrassControl::DistantGrass
 
 			CellHolder holder;
 			{
-				// Grass tasks may still be using the cell lists
+				// A queued task may still use the handles
 				std::unique_lock lock(gridState.cellMapMutex, std::try_to_lock);
 				if (!lock)
 					return;
@@ -261,6 +261,25 @@ namespace GrassControl::DistantGrass
 		return true;
 	}
 
+	static bool HasLandData(const RE::TESObjectCELL& cell)
+	{
+		const auto* land = cell.GetRuntimeData().cellLand;
+		return land && land->loadedData;
+	}
+
+	// Retry instead of building an empty cell
+	static void DeferMissingLand(const std::shared_ptr<CellInfo>& info, RE::TESObjectCELL* cell, bool* abort, std::uint64_t generation)
+	{
+		{
+			std::scoped_lock lock(gridState.cellMapMutex);
+			if (info->cell == cell && info->taskGeneration == generation)
+				info->ClearTask();
+		}
+
+		ClearCellAddGrassTask(cell, abort);
+		PhysicsRaycast::GetSingleton().DeferCell(cell);
+	}
+
 	static void UpdateCellGrass(RE::BGSGrassManager* manager, RE::TESObjectCELL* cell, bool* abort)
 	{
 		const auto holder = TryHoldTrackedCell(cell);
@@ -297,6 +316,13 @@ namespace GrassControl::DistantGrass
 		// Collect without cellMapMutex and before taking grassCreateLock
 		lock.unlock();
 		const bool fromCache = GrassPatchCreation::UsesCache(*cell);
+		
+		// Active cells can queue before their terrain loads
+		if (!fromCache && !HasLandData(*cell)) {
+			DeferMissingLand(info, cell, abort, generation);
+			return;
+		}
+		
 		const bool addsCliffs = build == GrassState::Active && GrassPatchCreation::AddsCachedCliffs(manager, fromCache);
 		// Show cached grass first, then add cliff grass to it in a second build
 		const bool cliffsLater = addsCliffs && have == GrassState::None;
@@ -305,26 +331,40 @@ namespace GrassControl::DistantGrass
 		GrassPatchCreation patchCreation(cell, abort);
 		if (!cliffsLater) {
 			patchCreation.CollectCliffSurfaces(fromCache);
+			
 			if (addsCliffs && patchCreation.HasCliffs() && WaitForCliffTerrain(info, cell, wanted, generation)) {
 				ClearCellAddGrassTask(cell, abort);
 				PhysicsRaycast::GetSingleton().DeferCell(cell);
+				
 				return;
 			}
+			
 			patchCreation.CollectShapeSnapshots(fromCache);
 		}
 
 		// The task may have changed while collecting surfaces
 		RE::BSSpinLockGuard grassLock(cell->grassCreateLock);
 		lock.lock();
+		
 		const bool sameTask = info->cell == cell && info->taskGeneration == generation;
 		if (!gridState.cellGrid || gridState.cellGrid->FindByCell(cell) != info || !sameTask || *abort) {
 			abandonTask(sameTask ? info.get() : nullptr);
+			
+			return;
+		}
+
+		// Detachment waits for this lock to unload terrain
+		if (!fromCache && !HasLandData(*cell)) {
+			abandonTask(info.get());
+			PhysicsRaycast::GetSingleton().DeferCell(cell);
+			
 			return;
 		}
 
 		if (build == GrassState::Active && !cliffsLater && !patchCreation.PrepareCell(manager, fromCache)) {
 			abandonTask(info.get());
 			PhysicsRaycast::GetSingleton().DeferCell(cell);
+			
 			return;
 		}
 		lock.unlock();
@@ -419,7 +459,7 @@ namespace GrassControl::DistantGrass
 		if (!cell)
 			return;
 
-		// Discard stand-in cells on aborted loads
+		// Cache-only mode handles its own cells
 		if (gridState.cacheOnlyCells) {
 			gridState.cacheOnlyCells->Load(cell);
 			return;
@@ -466,7 +506,7 @@ namespace GrassControl::DistantGrass
 			ReleaseTask(job.abort);
 	}
 
-	// Staging buffers belong to the thread that starts the build
+	// One thread builds a shape block at a time
 	std::int64_t GrassWorkers::GrassBlockOf(const RE::TESObjectCELL* cell) const
 	{
 		const auto* coordinates = cell ? const_cast<RE::TESObjectCELL*>(cell)->GetCoordinates() : nullptr;
