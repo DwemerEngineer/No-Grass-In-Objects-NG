@@ -213,6 +213,13 @@ namespace GrassControl
 		GrassPatchCreation patchCreation(cell, abort);
 		if (!cliffsLater) {
 			patchCreation.CollectCliffSurfaces(fromCache);
+
+			if (!*abort && !patchCreation.CollisionReady(manager, fromCache)) {
+				PhysicsRaycast::GetSingleton().DeferCell(cell);
+				DistantGrass::ClearCellAddGrassTask(cell, abort);
+				return;
+			}
+
 			patchCreation.CollectShapeSnapshots(fromCache);
 		}
 		if (*abort) {
@@ -338,6 +345,14 @@ namespace GrassControl
 
 		const auto settings = Plugin::GetRaycastSettings();
 		return settings && (!settings->Valid || PhysicsRaycast::GetSingleton().CanFilterCell(cell));
+	}
+
+	bool GrassPatchCreation::CollisionReady(const RE::BGSGrassManager* manager, bool fromCache) const
+	{
+		if (fromCache && cliffSurfaces && cliffSurfaces->Complete() && cliffSurfaces->Areas().empty())
+			return true;
+
+		return CanPrepareCell(manager, *cell, fromCache);
 	}
 
 	bool GrassPatchCreation::PrepareCell(const RE::BGSGrassManager* manager, bool fromCache)
@@ -541,10 +556,13 @@ namespace GrassControl
 	{
 		if (limit == parallelismControl.has_value())
 			return;
-		if (limit)
-			parallelismControl.emplace(oneapi::tbb::global_control::max_allowed_parallelism, GameplayParallelism);
-		else
+		if (limit) {
+			const auto processors = static_cast<std::size_t>(std::max(1, oneapi::tbb::info::default_concurrency()));
+			const std::size_t reservedForGame = processors <= 8 ? 1 : 2;
+			parallelismControl.emplace(oneapi::tbb::global_control::max_allowed_parallelism, processors > reservedForGame ? processors - reservedForGame : 1);
+		} else {
 			parallelismControl.reset();
+		}
 	}
 
 	GrassPatchCreation::BackgroundPriority::BackgroundPriority(oneapi::tbb::task_arena& arena) :
@@ -808,6 +826,28 @@ namespace GrassControl
 		const float originX = patch.origin.x;
 		const float originY = patch.origin.y;
 
+		// No roll at or above this passes the density check anywhere in the patch
+		float rollLimit = std::numeric_limits<float>::quiet_NaN();
+		if (stablePlacement && patch.densityMultiplier >= 0.0f) {
+			float maxCoverage;
+			
+			if (patch.densityField) {
+				const float jitterSlack = std::abs(patch.halfSpacing) + 1.0f;
+				const float span = 2.0f * std::abs(patch.halfSpacing) * static_cast<float>(patch.sideCount);
+				
+				const float cellX = static_cast<float>(params.CellX) * CellSize;
+				const float cellY = static_cast<float>(params.CellY) * CellSize;
+				
+				maxCoverage = patch.densityField->MaxIn(patch.start.x - jitterSlack - cellX, patch.start.y - jitterSlack - cellY,
+					patch.start.x + span + jitterSlack - cellX, patch.start.y + span + jitterSlack - cellY);
+			} else {
+				const auto isNan = [](float value) { return std::isnan(value); };
+				maxCoverage = std::ranges::any_of(patch.density, isNan) ? std::numeric_limits<float>::quiet_NaN() : std::ranges::max(patch.density);
+			}
+
+			rollLimit = std::clamp(maxCoverage * patch.densityMultiplier - static_cast<float>(patch.densityPass), 0.0f, 1.0f) * 32768.0f;
+		}
+
 		// Grid line k relative to the origin, shared exactly by neighboring squares
 		const auto gridLine = [&](float start, float origin, std::uint32_t k) {
 			return (start - origin) + patch.width * static_cast<float>(k) / static_cast<float>(patch.sideCount);
@@ -850,6 +890,8 @@ namespace GrassControl
 
 				const auto roll = random.Next() & 0x7FFFu;
 				if (!stablePlacement && roll >= chance)
+					return true;
+				if (stablePlacement && static_cast<float>(roll) >= rollLimit)
 					return true;
 
 				// Jitter by up to half a grid square on each axis

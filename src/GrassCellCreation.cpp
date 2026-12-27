@@ -338,7 +338,17 @@ namespace GrassControl::DistantGrass
 				
 				return;
 			}
-			
+
+			if (build == GrassState::Active && !*abort && !patchCreation.CollisionReady(manager, fromCache)) {
+				lock.lock();
+				const bool sameTask = info->cell == cell && info->taskGeneration == generation;
+				abandonTask(sameTask ? info.get() : nullptr);
+				if (sameTask)
+					PhysicsRaycast::GetSingleton().DeferCell(cell);
+
+				return;
+			}
+
 			patchCreation.CollectShapeSnapshots(fromCache);
 		}
 
@@ -697,6 +707,17 @@ namespace GrassControl::DistantGrass
 
 	void GrassWorkers::WorkerLoop()
 	{
+		// Engine threads can run this inline, so restore their priority
+		const auto self = GetCurrentThread();
+		const int previousPriority = GetThreadPriority(self);
+		if (previousPriority != THREAD_PRIORITY_ERROR_RETURN && previousPriority > THREAD_PRIORITY_BELOW_NORMAL)
+			SetThreadPriority(self, THREAD_PRIORITY_BELOW_NORMAL);
+
+		const stl::scope_exit restorePriority([&] {
+			if (previousPriority != THREAD_PRIORITY_ERROR_RETURN && previousPriority > THREAD_PRIORITY_BELOW_NORMAL)
+				SetThreadPriority(self, previousPriority);
+		});
+
 		try {
 			PhysicsRaycast::EnsureThreadMemory();
 			while (const auto job = DequeueNextJob())
@@ -770,6 +791,8 @@ namespace GrassControl::DistantGrass
 
 	void GrassModelPrefetch::Work(std::stop_token stop)
 	{
+		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+
 		for (;;) {
 			std::string modelPath;
 			std::uint64_t requestGeneration;

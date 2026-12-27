@@ -26,6 +26,7 @@ namespace GrassControl
 		static Fields BlendNeighborhood(const std::array<std::shared_ptr<const Fields>, 9>& neighbors, std::shared_ptr<const Warp> warp);
 
 		float Sample(float x, float y) const noexcept;  // Cell-relative coordinates
+		float MaxIn(float minX, float minY, float maxX, float maxY) const noexcept;
 
 	private:
 		RE::NiPoint2 WarpOffset(float x, float y) const noexcept;  // Requires warp

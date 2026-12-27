@@ -45,9 +45,11 @@ namespace GrassControl
 		}
 	}
 
+	constexpr float MaxWarpOffset = 64.0f;
+
 	GrassDensityField::Warp GrassDensityField::MakeWarp(int cellX, int cellY) noexcept
 	{
-		constexpr float MaxOffset = 64.0f;
+		constexpr float MaxOffset = MaxWarpOffset;
 		constexpr float LatticePerCell = 8.0f;
 		constexpr float LatticePerStep = LatticePerCell / static_cast<float>(CellSide - 1);
 
@@ -344,6 +346,40 @@ namespace GrassControl
 		const auto& d = (*warp)[index + CellSide + 1];
 
 		return { Bilerp(a.x, b.x, c.x, d.x, tx, ty), Bilerp(a.y, b.y, c.y, d.y, tx, ty) };
+	}
+
+	float GrassDensityField::MaxIn(float minX, float minY, float maxX, float maxY) const noexcept
+	{
+		constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+		if (!std::isfinite(minX) || !std::isfinite(minY) || !std::isfinite(maxX) || !std::isfinite(maxY))
+			return nan;
+
+		const float warpMargin = warp ? MaxWarpOffset + 1.0f : 0.0f;
+		const float minimum = hasBorder ? 0.0f : float(Border);
+		const float maximum = hasBorder ? float(Side - 1) : float(Side - Border - 1);
+
+		const auto lowerIndex = [&](float coordinate) {
+			return std::min(int(std::clamp(coordinate / Step + float(Border), minimum, maximum)), Side - 2);
+		};
+
+		const int firstX = lowerIndex(minX - warpMargin);
+		const int firstY = lowerIndex(minY - warpMargin);
+		const int lastX = lowerIndex(maxX + warpMargin) + 1;
+		const int lastY = lowerIndex(maxY + warpMargin) + 1;
+
+		float best = -std::numeric_limits<float>::infinity();
+		for (int y = firstY; y <= lastY; ++y) {
+			for (int x = firstX; x <= lastX; ++x) {
+				const float value = values[y * Side + x];
+				
+				if (std::isnan(value))
+					return nan;
+				
+				best = std::max(best, value);
+			}
+		}
+
+		return best;
 	}
 
 	float GrassDensityField::Sample(float x, float y) const noexcept

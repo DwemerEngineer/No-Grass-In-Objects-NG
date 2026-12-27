@@ -314,6 +314,8 @@ namespace GrassControl::CollisionGrid
 
 	void Grid::LoadCells(std::stop_token stop)
 	{
+		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+
 		while (const auto key = NextCell(stop)) {
 			const auto loadGeneration = generation.load();
 			std::shared_ptr<const CellGeometry> geometry;

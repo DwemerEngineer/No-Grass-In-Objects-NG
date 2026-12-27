@@ -201,7 +201,8 @@ namespace GrassControl::CliffSurfaces
 	void CaptureTerrain(RE::TESObjectCELL* cell);
 	Grid::LandNeighborhood GetLandNeighborhood(RE::TESObjectCELL* cell);
 
-	std::shared_ptr<const Grid> Get(RE::TESObjectCELL* cell);
+	// Null if aborted while another thread builds the cell
+	std::shared_ptr<const Grid> Get(RE::TESObjectCELL* cell, const bool* abort = nullptr);
 
 	void Forget(RE::FormID cell);
 

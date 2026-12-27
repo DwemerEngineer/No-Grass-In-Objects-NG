@@ -116,7 +116,10 @@ namespace GrassControl
 		if (!settings->Valid)
 			return;
 
-		auto surfaces = CliffSurfaces::Get(cell);
+		auto surfaces = CliffSurfaces::Get(cell, abort);
+		if (!surfaces)
+			return;
+
 		if (writesCache && (!surfaces->Complete() ||
 		                                (!surfaces->Areas().empty() && !PhysicsRaycast::GetSingleton().CanFilterCell(*cell)))) {
 			*abort = true;
@@ -171,6 +174,32 @@ namespace GrassControl
 		static REL::Relocation<RE::BSTArray<Shape::GroupAttachTask>*> queuedGroups{ REL::VariantID(524607, 411247, 0x317C978) };
 
 		std::unordered_set<const RE::BSTArray<std::uint32_t>*> groupLists(data->grassHandles.size());
+		for (const auto* handle : data->grassHandles)
+			if (handle && handle->triShape)
+				groupLists.insert(&handle->instanceGroupIndicies);
+
+		// The main thread spins on groupLock, so count under it and allocate after
+		std::size_t expected = 0;
+		{
+			groupLock->Lock();
+			const stl::scope_exit unlock([] { groupLock->Unlock(); });
+
+			for (const auto* handle : data->grassHandles) {
+				if (!handle || !handle->triShape)
+					continue;
+
+				const auto& groups = handle->triShape->GetMultiStreamTrishapeRuntimeData().instanceGroups;
+				for (const auto index : handle->instanceGroupIndicies)
+					if (index < groups.size() && groups[index])
+						expected += groups[index]->instanceCount;
+			}
+
+			for (const auto& task : *queuedGroups)
+				if (task.instanceGroup && groupLists.contains(task.groupIndicies))
+					expected += task.instanceGroup->instanceCount;
+		}
+
+		positions.reserve(expected);
 
 		// Cache groups can still be waiting for attachment on the main thread
 		groupLock->Lock();
@@ -180,7 +209,6 @@ namespace GrassControl
 			if (!handle || !handle->triShape)
 				continue;
 
-			groupLists.insert(&handle->instanceGroupIndicies);
 			const auto& groups = handle->triShape->GetMultiStreamTrishapeRuntimeData().instanceGroups;
 			for (const auto index : handle->instanceGroupIndicies)
 				if (index >= groups.size() || !append(handle->triShape.get(), groups[index]))

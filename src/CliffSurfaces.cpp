@@ -329,10 +329,11 @@ namespace GrassControl::CliffSurfaces
 
 		std::uint32_t without3D = 0;
 
-		renderer->Lock();
-		const stl::scope_exit rendererLock([&] { renderer->Unlock(); });
-
 		for (const auto& [reference, own] : references) {
+			// Lock the renderer per cliff so rendering can continue between them
+			renderer->Lock();
+			const stl::scope_exit rendererLock([&] { renderer->Unlock(); });
+
 			RE::NiPointer<RE::NiAVObject> root(reference->Get3D());
 			if (!root) {
 				without3D += own ? 1 : 0;
@@ -861,7 +862,14 @@ namespace GrassControl::CliffSurfaces
 		return tryPoint(center.x, center.y);
 	}
 
-	std::shared_ptr<const Grid> Get(RE::TESObjectCELL* cell)
+	static std::shared_ptr<const Grid> Build(RE::TESObjectCELL* cell, const RaycastHelper& settings)
+	{
+		bool complete = false;
+		const auto surfaces = cell->IsAttached() ? CollectCell(cell, settings, complete) : CollectPreloaded(cell, settings, complete);
+		return std::make_shared<const Grid>(surfaces, complete);
+	}
+
+	std::shared_ptr<const Grid> Get(RE::TESObjectCELL* cell, const bool* abort)
 	{
 		const auto settings = Plugin::GetRaycastSettings();
 		if (!settings)
@@ -882,14 +890,24 @@ namespace GrassControl::CliffSurfaces
 			}
 		}
 
-		if (pendingBuild.valid())
-			return pendingBuild.get();
+		if (pendingBuild.valid()) {
+			constexpr auto AbortCheckInterval = std::chrono::milliseconds(5);
+			constexpr auto MaxWaitForOtherBuild = std::chrono::milliseconds(500);
+			const auto buildUncachedAt = std::chrono::steady_clock::now() + MaxWaitForOtherBuild;
 
-		bool complete = false;
+			while (pendingBuild.wait_for(AbortCheckInterval) != std::future_status::ready) {
+				if (abort && *abort)
+					return nullptr;
+				if (std::chrono::steady_clock::now() >= buildUncachedAt)
+					return Build(cell, *settings);
+			}
+
+			return pendingBuild.get();
+		}
+
 		std::shared_ptr<const Grid> grid;
 		try {
-			const auto surfaces = cell->IsAttached() ? CollectCell(cell, *settings, complete) : CollectPreloaded(cell, *settings, complete);
-			grid = std::make_shared<const Grid>(surfaces, complete);
+			grid = Build(cell, *settings);
 		} catch (...) {
 			{
 				std::scoped_lock lock(mutex);
@@ -902,7 +920,7 @@ namespace GrassControl::CliffSurfaces
 		{
 			std::scoped_lock lock(mutex);
 			const bool stillPending = pendingCells.erase(formID) > 0;
-			if (complete && stillPending && !Config::GeneratingCache)
+			if (grid->Complete() && stillPending && !Config::GeneratingCache)
 				cells.insert_or_assign(formID, grid);
 		}
 

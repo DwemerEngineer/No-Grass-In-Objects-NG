@@ -43,6 +43,7 @@ namespace GrassControl
 		static bool AddsCachedCliffs(const RE::BGSGrassManager* manager, bool fromCache);
 		static bool NeedsCollision(const RE::BGSGrassManager* manager, bool fromCache);
 		static bool CanPrepareCell(const RE::BGSGrassManager* manager, RE::TESObjectCELL& cell, bool fromCache);
+		bool CollisionReady(const RE::BGSGrassManager* manager, bool fromCache) const;
 		bool PrepareCell(const RE::BGSGrassManager* manager, bool fromCache);
 		void PrepareSmooth(RE::BGSGrassManager* manager, bool fromCache);
 
@@ -71,7 +72,6 @@ namespace GrassControl
 		inline static constexpr std::uint32_t InstanceBufferBytes = 0x40000;
 		inline static constexpr int CellsPerOrigin = 12;
 		inline static constexpr float CellSize = 4096.0f;
-		inline static constexpr std::size_t GameplayParallelism = 6;
 
 		class Random final  // Engine-compatible Mersenne Twister
 		{

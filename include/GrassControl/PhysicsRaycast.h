@@ -166,7 +166,7 @@ namespace GrassControl
 			// Drop snapshots of unloaded 3D
 			void Prune();
 
-			std::mutex mutex;  // Lock after the renderer when both are needed
+			std::shared_mutex mutex;  // Lock after the renderer when both are needed
 			std::unordered_map<std::uint32_t, Entry> snapshots;
 		};
 
