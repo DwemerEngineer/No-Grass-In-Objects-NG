@@ -205,6 +205,24 @@ namespace GrassControl::DistantGrass
 		GrassPatchCreation::CaptureTerrain(cell);
 	}
 
+	// Leaves loading cell references to the engine to avoid crashing while intializing NPCs
+	static RE::TESObjectCELL* LoadCellLand(RE::TESWorldSpace* world, int x, int y)
+	{
+		const auto started = std::chrono::steady_clock::now();
+		RE::TESObjectCELL* cell = nullptr;
+		{
+			loadingLandOnly = true;
+			const stl::scope_exit reset([] { loadingLandOnly = false; });
+			cell = world->LoadCell(static_cast<std::int16_t>(x), static_cast<std::int16_t>(y));
+		}
+		
+		if (!cell)
+			cell = RE::CreateCellAt(RE::TESDataHandler::GetSingleton(), x, y, world);
+
+		logger::debug("Distant cell ({}, {}) land loaded in {:.3f} ms", x, y, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+		return cell;
+	}
+
 	bool LoadDistantCellNow(std::uintptr_t ws, int x, int y)
 	{
 		const auto info = gridState.cellGrid->GetFromGrid(x, y);
@@ -231,10 +249,9 @@ namespace GrassControl::DistantGrass
 		if (needsFullCell(tes->currentGridX, tes->currentGridY) || needsFullCell(tes->currentQueuedX, tes->currentQueuedY))
 			return false;
 
-		auto* worldSpace = reinterpret_cast<RE::TESWorldSpace*>(ws);
-		auto* cell = worldSpace->LoadCell(static_cast<std::int16_t>(x), static_cast<std::int16_t>(y));
+		auto* cell = LoadCellLand(reinterpret_cast<RE::TESWorldSpace*>(ws), x, y);
 		if (!cell)
-			cell = RE::CreateCellAt(RE::TESDataHandler::GetSingleton(), x, y, worldSpace);
+			return false;
 
 		// A cached cell counts as loaded without terrain, which its cliffs still need
 		const bool forCliffs = info->cliffTerrain == CliffTerrain::Requested;

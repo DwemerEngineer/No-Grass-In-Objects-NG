@@ -297,6 +297,9 @@ namespace GrassControl::DistantGrass
 	// False resumes the native full-cell loader
 	bool LoadDistantCellNow(std::uintptr_t world, int x, int y);
 
+	// Set while this thread loads a cell for its land only
+	inline thread_local bool loadingLandOnly = false;
+
 	void Update();
 
 	// addType: 1 enables updates, -1 disables them, 0 moves the grid

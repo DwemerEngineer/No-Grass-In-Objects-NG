@@ -311,6 +311,39 @@ namespace GrassControl
 
 	namespace DistantGrass
 	{
+		struct LandOnlyChildRecord
+		{
+			static bool thunk(RE::TESDataHandler* a_dataHandler, RE::TESFile* a_file, bool a_checkExisting, RE::TESForm* a_form, bool a_flag)
+			{
+				// Reporting success keeps the loader reading the cell's remaining records
+				if (loadingLandOnly && a_file && a_file->currentform.form != LandRecordType)
+					return true;
+
+				return func(a_dataHandler, a_file, a_checkExisting, a_form, a_flag);
+			}
+
+			static constexpr std::uint32_t LandRecordType = 'L' | ('A' << 8) | ('N' << 16) | ('D' << 24);
+
+			inline static REL::Relocation<decltype(thunk)> func;
+		};
+
+		// The cell stays marked as not fully loaded, so the engine's own load still reads its references
+		struct LandOnlyTempData
+		{
+			static void thunk(RE::TESObjectCELL* a_cell, bool a_hasTempData)
+			{
+				func(a_cell, a_hasTempData && !loadingLandOnly);
+			}
+
+			inline static REL::Relocation<decltype(thunk)> func;
+		};
+
+		static void InstallLandOnlyHooks()
+		{
+			stl::write_thunk_call<LandOnlyChildRecord>(RELOCATION_ID(18638, 19112).address() + stl::relocate_runtime(0x216, 0x212, 0x216, 0x220)); // TESObjectCELL::LoadTempDataImp
+			stl::write_thunk_call<LandOnlyTempData>(RELOCATION_ID(20026, 20460).address() + stl::relocate_runtime(0x20D, 0x1F2, 0x20D, 0x1F2)); // TESWorldSpace::LoadCell
+		}
+
 		struct WorldCellLookup
 		{
 			static RE::BSSpinLock& MapLock()
@@ -448,6 +481,7 @@ namespace GrassControl
 
 			stl::write_thunk_call<AllowMissingLandMesh>(RELOCATION_ID(15204, 15372).address() + 0x1C2);
 			stl::write_thunk_call<ClearUnloadTask>(RELOCATION_ID(18655, 19130).address() + REL::Relocate(0xC8, 0xCA, 0xC8));
+			InstallLandOnlyHooks();
 
 			{
 				const auto worker = RELOCATION_ID(18137, 18527).address();
