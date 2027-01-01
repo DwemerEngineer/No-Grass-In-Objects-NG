@@ -347,6 +347,7 @@ namespace GrassControl::DistantGrass
 				return;
 			}
 
+			patchCreation.RescanCliffSurfaces(fromCache);
 			patchCreation.CollectShapeSnapshots(fromCache);
 		}
 

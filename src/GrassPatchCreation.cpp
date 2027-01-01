@@ -220,6 +220,7 @@ namespace GrassControl
 				return;
 			}
 
+			patchCreation.RescanCliffSurfaces(fromCache);
 			patchCreation.CollectShapeSnapshots(fromCache);
 		}
 		if (*abort) {

@@ -223,7 +223,8 @@ namespace GrassControl::CliffSurfaces
 		const auto retain = [&](bool own) {
 			return [&, own](RE::TESObjectREFR* reference) {
 				const auto* base = reference->GetBaseObject();
-				if (base && settings.IsCliff(base->GetFormID()) && !reference->IsDisabled())
+				// Deleted references never load 3D
+				if (base && settings.IsCliff(base->GetFormID()) && !reference->IsDisabled() && !reference->IsDeleted())
 					references.emplace_back(reference, own);
 
 				return RE::BSContainer::ForEachResult::kContinue;
@@ -902,7 +903,9 @@ namespace GrassControl::CliffSurfaces
 					return Build(cell, *settings);
 			}
 
-			return pendingBuild.get();
+			// An earlier build can miss cliffs loaded since
+			auto grid = pendingBuild.get();
+			return grid && grid->Complete() ? grid : Build(cell, *settings);
 		}
 
 		std::shared_ptr<const Grid> grid;

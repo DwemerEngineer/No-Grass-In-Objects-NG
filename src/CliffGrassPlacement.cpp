@@ -129,6 +129,16 @@ namespace GrassControl
 		cliffSurfaces = std::move(surfaces);
 	}
 
+	void GrassPatchCreation::RescanCliffSurfaces(bool fromCache)
+	{
+		// Cliffs can still be loading during the first scan
+		if (!cliffSurfaces || cliffSurfaces->Complete() || !cell->IsAttached() || *abort)
+			return;
+
+		cliffSurfaces.reset();
+		CollectCliffSurfaces(fromCache);
+	}
+
 	void GrassPatchCreation::CollectShapeSnapshots(bool fromCache) const
 	{
 		if (!enabled || !cell || !settings || !settings->Valid || *abort || !(Config::RayCast || Config::GrassCliffs) ||

@@ -49,6 +49,8 @@ namespace GrassControl
 
 		bool HasCliffs() const { return cliffSurfaces && !cliffSurfaces->Areas().empty(); }
 		void CollectCliffSurfaces(bool fromCache);
+		// After CollisionReady
+		void RescanCliffSurfaces(bool fromCache);
 		void CollectShapeSnapshots(bool fromCache) const;  // Before grassCreateLock
 
 		template <class F>
