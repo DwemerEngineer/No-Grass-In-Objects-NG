@@ -150,10 +150,10 @@ namespace GrassControl
 		return result;
 	}
 
-	GrassDensityField::Fields GrassDensityField::Read(RE::TESObjectLAND* land)
+	// Scale each patch to the engine's instance count for all of its grass types
+	GrassDensityField::Fields GrassDensityField::Read(RE::TESObjectLAND* land, const CountCandidates& countCandidates)
 	{
 		constexpr int PaintedLayers = 6;
-		constexpr int BaseLayer = PaintedLayers;
 		constexpr int QuadrantSide = 17;
 		constexpr int QuadrantVertices = QuadrantSide * QuadrantSide;
 		constexpr int PatchStep = 2;
@@ -163,8 +163,10 @@ namespace GrassControl
 			QuadrantSide, QuadrantSide + 1, QuadrantSide + 2,
 			2 * QuadrantSide, 2 * QuadrantSide + 1, 2 * QuadrantSide + 2
 		};
-		constexpr int FullWeight = 255;
-		constexpr int MinPaintedWeight = 25;
+		constexpr std::size_t PatchVertices = PatchVertexOffsets.size();
+		constexpr float FullWeight = 255.0f;
+		constexpr float PaintFadeStart = 12.5f;  // Centers the fade on the engine's paint cutoff of 25
+		constexpr float PaintFadeWidth = 26.0f;
 		constexpr int BaseSubtractedLayers = 5;  // The engine leaves the last painted layer out of base coverage
 
 		const auto* data = land ? land->loadedData : nullptr;
@@ -176,123 +178,129 @@ namespace GrassControl
 		const float clampedThreshold = threshold > 1.0f ? 0.9f : threshold;
 		const auto textureCutoff = static_cast<int>(clampedThreshold * FullWeight);
 
-		struct Coverage
+		struct TextureGrass
 		{
-			std::shared_ptr<GrassDensityField> field;
+			RE::FormID id;
 			float density;
-			std::array<std::uint8_t, BaseLayer + 1> layerCount{};
+			float chance;  // The engine places at most one instance per candidate
+			CandidateCounts candidates;
 		};
 
-		std::unordered_map<RE::FormID, Coverage> coverage;
+		std::unordered_map<RE::FormID, std::shared_ptr<GrassDensityField>> coverage;
 		std::array<unsigned char, Side * Side> contributors{};
 
-		const auto layerTexture = [&](int quadrant, int layer) {
-			if (layer < PaintedLayers)
-				return data->quadTextures[quadrant][layer];
-
-			return data->defQuadTextures[quadrant];
-		};
-
 		for (int quadrant = 0; quadrant < 4; ++quadrant) {
-			for (auto& [id, entry] : coverage)
-				entry.layerCount.fill(0);
-
-			for (int layer = 0; layer <= BaseLayer; ++layer) {
-				for (const auto* grass : TextureGrasses(layerTexture(quadrant, layer))) {
-					auto [it, inserted] = coverage.try_emplace(grass->GetFormID());
-					auto& entry = it->second;
-					if (inserted) {
-						entry.field = std::make_shared<GrassDensityField>();
-						entry.density = static_cast<float>(grass->GetDensity()) * 0.01f;
-					}
-					++entry.layerCount[layer];
-				}
-			}
-
-			const auto& quadrantWeights = data->percents[quadrant];
+			const auto& weights = data->percents[quadrant];
 			const auto weightAt = [&](int vertex, int layer) {
-				return static_cast<std::uint8_t>(quadrantWeights[vertex][layer]);
+				return static_cast<std::uint8_t>(weights[vertex][layer]);
 			};
 
-			std::array<std::uint8_t, QuadrantVertices> paintedLayers{};
-			for (int vertex = 0; vertex < QuadrantVertices; ++vertex) {
-				for (int layer = 0; layer < PaintedLayers; ++layer) {
-					if (weightAt(vertex, layer) > MinPaintedWeight)
-						paintedLayers[vertex] |= static_cast<std::uint8_t>(1 << layer);
+			// Base texture first, then the painted layers
+			std::array<std::vector<TextureGrass>, PaintedLayers + 1> textures;
+			for (int texture = 0; texture <= PaintedLayers; ++texture) {
+				for (const auto* grass : TextureGrasses(texture ? data->quadTextures[quadrant][texture - 1] : data->defQuadTextures[quadrant])) {
+					const float density = static_cast<float>(grass->GetDensity()) * 0.01f;
+					textures[texture].push_back({ grass->GetFormID(), density, std::min(density, 1.0f), countCandidates(*grass) });
 				}
 			}
 
-			struct PatchCoverage
-			{
-				std::array<std::uint8_t, PaintedLayers> layers{};
-				std::uint8_t count = 0;
-			};
+			std::unordered_map<RE::FormID, std::array<float, QuadrantVertices>> sums;
+			std::array<std::uint8_t, QuadrantVertices> patchCount{};
 
-			// Count patches at each vertex so shared edges can average their coverage
-			std::array<PatchCoverage, QuadrantVertices> patches{};
 			for (int patchIndex = 0; patchIndex < PatchesPerSide * PatchesPerSide; ++patchIndex) {
-				const int x = (patchIndex % PatchesPerSide) * PatchStep;
-				const int y = (patchIndex / PatchesPerSide) * PatchStep;
-				const int firstVertex = y * QuadrantSide + x;
+				const int firstVertex = (patchIndex / PatchesPerSide) * PatchStep * QuadrantSide + (patchIndex % PatchesPerSide) * PatchStep;
 
-				std::uint8_t layers = 0;
-				for (const int offset : PatchVertexOffsets)
-					layers |= paintedLayers[firstVertex + offset];
+				std::array<std::array<float, PatchVertices>, PaintedLayers + 1> textureCoverage{};
+				std::array<float, PaintedLayers + 1> meanCoverage{};
 
-				for (const int offset : PatchVertexOffsets) {
-					auto& patch = patches[firstVertex + offset];
-					++patch.count;
-					for (int layer = 0; layer < PaintedLayers; ++layer)
-						patch.layers[layer] += (layers & (1 << layer)) != 0;
+				const auto growsHere = [&](const TextureGrass& grass, int texture) {
+					// The engine drops a grass whose mean patch density is below the threshold
+					const float density = grass.density * meanCoverage[texture];
+					return density > 0.0f && density >= clampedThreshold;
+				};
+
+				float engineTotal = 0.0f;
+				float smoothTotal = 0.0f;
+
+				for (int texture = 0; texture <= PaintedLayers; ++texture) {
+					float painted = 1.0f;
+					if (texture) {
+						int strongest = 0;
+						for (const int offset : PatchVertexOffsets)
+							strongest = std::max<int>(strongest, weightAt(firstVertex + offset, texture - 1));
+						painted = std::clamp((static_cast<float>(strongest) - PaintFadeStart) / PaintFadeWidth, 0.0f, 1.0f);
+					}
+
+					for (std::size_t i = 0; i < PatchVertices; ++i) {
+						const int vertex = firstVertex + PatchVertexOffsets[i];
+						auto& value = textureCoverage[texture][i];
+						if (texture) {
+							// Keep light paint sparse
+							const int weight = weightAt(vertex, texture - 1);
+							value = weight > textureCutoff ? std::lerp(static_cast<float>(weight) / FullWeight, 1.0f, painted) : 0.0f;
+						} else {
+							int subtracted = 0;
+							for (int layer = 0; layer < BaseSubtractedLayers; ++layer)
+								subtracted += weightAt(vertex, layer);
+							value = 1.0f - static_cast<float>(subtracted) / FullWeight > clampedThreshold ? 1.0f : 0.0f;
+						}
+						meanCoverage[texture] += value / static_cast<float>(PatchVertices);
+					}
+
+					for (const auto& grass : textures[texture]) {
+						if (!growsHere(grass, texture))
+							continue;
+
+						const float expected = grass.chance * meanCoverage[texture];
+						engineTotal += expected * grass.candidates.engine;
+						smoothTotal += expected * grass.candidates.smooth;
+					}
 				}
+
+				const float share = smoothTotal > 0.0f ? engineTotal / smoothTotal : 0.0f;
+
+				for (int texture = 0; texture <= PaintedLayers; ++texture) {
+					for (const auto& grass : textures[texture]) {
+						if (!growsHere(grass, texture))
+							continue;
+
+						auto& sum = sums.try_emplace(grass.id).first->second;
+						for (std::size_t i = 0; i < PatchVertices; ++i)
+							sum[firstVertex + PatchVertexOffsets[i]] += grass.chance * textureCoverage[texture][i] * share;
+					}
+				}
+
+				for (const int offset : PatchVertexOffsets)
+					++patchCount[firstVertex + offset];
 			}
 
 			// Quadrants overlap by one vertex along shared edges
 			const int quadrantX = (quadrant % 2) * (QuadrantSide - 1);
 			const int quadrantY = (quadrant / 2) * (QuadrantSide - 1);
+			const auto fieldIndex = [&](int vertex) {
+				return (vertex / QuadrantSide + quadrantY + Border) * Side + vertex % QuadrantSide + quadrantX + Border;
+			};
 
-			for (int y = 0; y < QuadrantSide; ++y) {
-				for (int x = 0; x < QuadrantSide; ++x) {
-					int subtractedWeight = 0;
-					std::array<float, BaseLayer + 1> layerCoverage{};
+			for (int vertex = 0; vertex < QuadrantVertices; ++vertex)
+				++contributors[fieldIndex(vertex)];
 
-					const int vertex = y * QuadrantSide + x;
-					const auto& patch = patches[vertex];
-					const float invPatchCount = 1.0f / patch.count;
+			for (const auto& [id, sum] : sums) {
+				auto& field = coverage[id];
+				if (!field)
+					field = std::make_shared<GrassDensityField>();
 
-					for (int layer = 0; layer < PaintedLayers; ++layer) {
-						const auto weight = weightAt(vertex, layer);
-						if (layer < BaseSubtractedLayers)
-							subtractedWeight += weight;
-
-						// Keep light paint sparse outside qualifying patches
-						if (weight > textureCutoff)
-							layerCoverage[layer] = std::lerp(static_cast<float>(weight) / FullWeight, 1.0f, patch.layers[layer] * invPatchCount);
-					}
-
-					layerCoverage[BaseLayer] = 1.0f - static_cast<float>(subtractedWeight) / FullWeight > clampedThreshold ? 1.0f : 0.0f;
-
-					const int index = (y + quadrantY + Border) * Side + x + quadrantX + Border;
-					++contributors[index];
-
-					// Each texture can contribute the same grass type
-					for (auto& [id, entry] : coverage) {
-						float weight = 0.0f;
-						for (int layer = 0; layer <= BaseLayer; ++layer)
-							weight += layerCoverage[layer] * entry.layerCount[layer];
-						entry.field->values[index] += entry.density * weight;
-					}
-				}
+				for (int vertex = 0; vertex < QuadrantVertices; ++vertex)
+					field->values[fieldIndex(vertex)] += sum[vertex] / static_cast<float>(patchCount[vertex]);
 			}
 		}
 
 		Fields fields;
-		for (auto& [id, entry] : coverage) {
-			for (std::size_t i = 0; i < entry.field->values.size(); ++i) {
+		for (auto& [id, field] : coverage) {
+			for (std::size_t i = 0; i < field->values.size(); ++i) {
 				if (contributors[i])
-					entry.field->values[i] /= static_cast<float>(contributors[i]);
+					field->values[i] /= static_cast<float>(contributors[i]);
 			}
-			fields.emplace(id, std::move(entry.field));
+			fields.emplace(id, std::move(field));
 		}
 
 		return fields;

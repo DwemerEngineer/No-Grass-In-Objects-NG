@@ -57,7 +57,7 @@ namespace GrassControl
 		if (const auto entry = densityFields.find(grassID); entry != densityFields.end())
 			return entry->second;
 
-		auto fields = GrassDensityField::Read(land);
+		auto fields = GrassDensityField::Read(land, PatchCandidates);
 		densityFields.merge(fields);
 		auto& field = densityFields[grassID];
 		if (!field && land && land->loadedData && RE::TESForm::LookupByID<RE::TESGrass>(grassID))
@@ -81,7 +81,7 @@ namespace GrassControl
 			return {};
 
 		try {
-			auto fields = std::make_shared<const DensityFields>(GrassDensityField::Read(land));
+			auto fields = std::make_shared<const DensityFields>(GrassDensityField::Read(land, PatchCandidates));
 			terrainCache.Publish({ world->GetFormID(), coordinates->cellX, coordinates->cellY }, fields);
 			return fields;
 		} catch (const std::bad_alloc&) {
@@ -211,6 +211,27 @@ namespace GrassControl
 			return 0;
 
 		return static_cast<std::uint32_t>(std::clamp(std::lround((CellSize / (patchStride * 2.0f)) * pairCandidatesPerSide), 1L, 4096L));
+	}
+
+	GrassDensityField::CandidateCounts GrassPatchCreation::PatchCandidates(const RE::TESGrass& grass)
+	{
+		const auto* manager = RE::BGSGrassManager::GetSingleton();
+		const auto* minimumSize = globals::settings::minGrassSize;
+		if (!manager || !minimumSize)
+			return { 1.0f, 1.0f };
+
+		const float spacing = std::max(static_cast<float>(minimumSize->GetInteger()), grass.GetPositionRange());
+		const float patchWidth = PatchHalfWidth(manager, grass.GetFormID()) * 2.0f;
+		const float patchStride = NormalPatchHalfWidth(manager) * 2.0f;
+		const auto cellSide = SmoothCandidatesPerSide(spacing, patchWidth, patchStride);
+		if (!cellSide)
+			return { 0.0f, 0.0f };
+
+		const float smoothSide = static_cast<float>(cellSide) * patchStride / CellSize;
+		const float engineSide = std::floor(patchWidth / spacing);
+
+		// Types too wide for the engine's patch keep their smooth count
+		return { engineSide >= 1.0f ? engineSide * engineSide : smoothSide * smoothSide, smoothSide * smoothSide };
 	}
 
 	// param and start must outlive the result
